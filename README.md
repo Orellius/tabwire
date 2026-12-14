@@ -15,6 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-0ea5e9.svg" alt="License: Apache-2.0" /></a>
   <a href="https://addons.mozilla.org/firefox/addon/tabwire/"><img src="https://img.shields.io/badge/Firefox%20%2F%20Zen-AMO%20Live-34d399.svg" alt="Firefox AMO" /></a>
   <img src="https://img.shields.io/badge/MCP-12%20tools%20(~3.2k%20tokens)-green.svg" alt="MCP: 12 tools" />
+  <a href="https://glama.ai/mcp/servers/Orellius/tabwire"><img src="https://glama.ai/mcp/servers/Orellius/tabwire/badges/score.svg" alt="Glama MCP Server" /></a>
 </p>
 
 <p align="center">
