@@ -53,7 +53,7 @@ export function detectBrowserName(engine: BrowserEngineKind): string {
 export function extractHostname(url?: string): string {
   if (!url) return "";
   try {
-    return new URL(url).hostname.toLowerCase();
+    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
   } catch {
     return "";
   }
@@ -63,7 +63,7 @@ export function isDomainMuted(url: string | undefined, mutedDomains: string[]): 
   const host = extractHostname(url);
   if (!host || mutedDomains.length === 0) return false;
   return mutedDomains.some((raw) => {
-    const d = raw.trim().toLowerCase().replace(/^\*\./, "");
+    const d = raw.trim().toLowerCase().replace(/^\*\./, "").replace(/\.+$/, "");
     if (!d) return false;
     return host === d || host.endsWith("." + d);
   });

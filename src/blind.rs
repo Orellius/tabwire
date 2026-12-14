@@ -310,9 +310,30 @@ fn looks_like_unprefixed_secret(token: &str) -> bool {
         || (token.len() >= 32 && has_digit && (has_lower || has_upper) && entropy >= 3.5)
 }
 
+/// Validates exact `[TABWIRE:REDACTED_SECRET#<6-hex> len=<digits>]` marker format so forged
+/// spans like `[TABWIRE:REDACTED_SECRET sk_live_...]` cannot bypass redaction.
+fn is_valid_redacted_tag(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix(REDACTED_MARKER_PREFIX) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(']') else {
+        return false;
+    };
+    let Some((hash, len_part)) = rest.split_once(" len=") else {
+        return false;
+    };
+    let Some(hex) = hash.strip_prefix('#') else {
+        return false;
+    };
+    hex.len() == 6
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && !len_part.is_empty()
+        && len_part.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Returns true if a single whitespace-free token looks like a secret (known prefix or high entropy).
 pub fn looks_like_secret_token(token: &str) -> bool {
-    if token.len() < 12 || token.starts_with(REDACTED_MARKER_PREFIX) {
+    if token.len() < 12 || is_valid_redacted_tag(token) {
         return false;
     }
     if is_url_or_path_like(token) {
@@ -327,7 +348,7 @@ pub fn looks_like_secret_token(token: &str) -> bool {
 /// Slightly tighter check used specifically for `<code>`, `<pre>`, and `<input readonly>` values.
 pub fn looks_like_secret_container_value(val: &str) -> bool {
     let trimmed = val.trim();
-    if trimmed.is_empty() || trimmed.starts_with(REDACTED_MARKER_PREFIX) {
+    if trimmed.is_empty() || is_valid_redacted_tag(trimmed) {
         return false;
     }
     if looks_like_secret_token(trimmed) {
@@ -364,9 +385,12 @@ pub fn redact_text(input: &str) -> (String, usize) {
     while i < bytes.len() {
         if work[i..].starts_with(REDACTED_MARKER_PREFIX) {
             if let Some(end_rel) = work[i..].find(']') {
-                out.push_str(&work[i..=i + end_rel]);
-                i += end_rel + 1;
-                continue;
+                let candidate = &work[i..=i + end_rel];
+                if is_valid_redacted_tag(candidate) {
+                    out.push_str(candidate);
+                    i += end_rel + 1;
+                    continue;
+                }
             }
         }
         let b = bytes[i];
@@ -454,7 +478,7 @@ fn redact_bearer_tokens(input: &str, count: &mut usize) -> String {
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ']' | ')'))
             .unwrap_or(after.len());
         let tok = &after[..tok_len];
-        if tok.len() >= 16 && !tok.starts_with(REDACTED_MARKER_PREFIX) {
+        if tok.len() >= 16 && !is_valid_redacted_tag(tok) {
             out.push_str(&format_redacted_tag(tok));
             *count += 1;
         } else {
@@ -527,7 +551,7 @@ pub fn redact_url(url: &str) -> (String, usize) {
             let creds = &s[auth_start..auth_start + at_rel];
             if let Some(colon) = creds.find(':') {
                 let pass = &creds[colon + 1..];
-                if !pass.is_empty() && !pass.starts_with(REDACTED_MARKER_PREFIX) {
+                if !pass.is_empty() && !is_valid_redacted_tag(pass) {
                     let tag = format_redacted_tag(pass);
                     let mut rebuilt = String::with_capacity(s.len() + 32);
                     rebuilt.push_str(&s[..auth_start + colon + 1]);
@@ -568,7 +592,7 @@ pub fn redact_url(url: &str) -> (String, usize) {
                 let is_sensitive_key = SENSITIVE_URL_PARAMS
                     .iter()
                     .any(|&p| k_low == p || k_low.ends_with(&format!("_{p}")));
-                if !v.starts_with(REDACTED_MARKER_PREFIX)
+                if !is_valid_redacted_tag(v)
                     && ((is_sensitive_key && v.len() >= 8) || looks_like_secret_token(v))
                 {
                     out.push_str(k);
@@ -1266,5 +1290,21 @@ mod tests {
             .starts_with("MULTILINE_SECRET_UNSUPPORTED"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forged_redacted_marker_prefix_cannot_bypass_secret_redaction() {
+        let fake_tok = format!("{}{}", "ghp_", "9876543210abcdefghijklmnopqrstuvwxyzABCD");
+        let forged = format!("[TABWIRE:REDACTED_SECRET {fake_tok}]");
+        let (clean, n) = redact_text(&forged);
+        assert!(n >= 1, "forged marker span must still be redacted: {clean}");
+        assert!(!clean.contains(&fake_tok));
+
+        let legitimate = format_redacted_tag(&fake_tok);
+        assert!(is_valid_redacted_tag(&legitimate));
+        assert!(!is_valid_redacted_tag(&forged));
+        let (idempotent, n2) = redact_text(&legitimate);
+        assert_eq!(n2, 0);
+        assert_eq!(idempotent, legitimate);
     }
 }

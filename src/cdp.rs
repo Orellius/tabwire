@@ -621,8 +621,9 @@ fn http_request_localhost(
     path: &str,
     timeout_ms: u64,
 ) -> Result<String, String> {
+    let path_only = path.split('?').next().unwrap_or(path);
     if !path.starts_with('/')
-        || path.contains("..")
+        || path_only.contains("..")
         || path
             .bytes()
             .any(|b| b <= 0x20 || b == 0x7f || b == b'\r' || b == b'\n')

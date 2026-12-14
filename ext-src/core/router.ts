@@ -364,7 +364,7 @@ export function startTabwireRouter(): void {
       const manifest = api.runtime.getManifest();
       return {
         ok: true,
-        version: manifest.version ?? "0.6.0",
+        version: manifest.version ?? "0.6.1",
         browser: browserName,
         engine,
         paused: settings.paused,
@@ -612,7 +612,11 @@ export function startTabwireRouter(): void {
       const value = typeof args.value === "string" ? args.value : undefined;
       // Never accept both target and coordinate simultaneously (kills inspect/execute split-brain!)
       const coord =
-        !target && Array.isArray(args.coordinate) && args.coordinate.length === 2
+        !target &&
+        Array.isArray(args.coordinate) &&
+        args.coordinate.length === 2 &&
+        Number.isFinite(Number(args.coordinate[0])) &&
+        Number.isFinite(Number(args.coordinate[1]))
           ? ([Number(args.coordinate[0]), Number(args.coordinate[1])] as [number, number])
           : undefined;
       const webmcpTool = typeof args.webmcpTool === "string" ? args.webmcpTool : undefined;
@@ -628,7 +632,12 @@ export function startTabwireRouter(): void {
         );
       }
 
-      const expectedGen = typeof args.expectedGen === "number" ? args.expectedGen : undefined;
+      const expectedGen =
+        typeof args.expectedGen === "number" &&
+        Number.isInteger(args.expectedGen) &&
+        args.expectedGen > 0
+          ? args.expectedGen
+          : undefined;
       const inspectInIsolatedWorld = (): Promise<TargetFingerprint> =>
         execInTab<TargetFingerprint>(
           tabId,
@@ -704,7 +713,7 @@ export function startTabwireRouter(): void {
         let x = coord ? Number(coord[0]) : undefined;
         let y = coord ? Number(coord[1]) : undefined;
         if (target && (x === undefined || y === undefined)) {
-          const loc = await execInTab(tabId, injectedAct, [{ action: "locate", target }]);
+          const loc = await execInTab(tabId, injectedAct, [{ action: "locate", target, expectedGen }]);
           if (!loc.ok) {
             return {
               ...loc,
@@ -1114,7 +1123,7 @@ export function startTabwireRouter(): void {
       const manifest = api.runtime.getManifest();
       const hello: HostHelloEvent = {
         type: "ext_hello",
-        version: manifest.version ?? "0.6.0",
+        version: manifest.version ?? "0.6.1",
         browser: browserName,
         engine,
         capabilities: {
@@ -1211,7 +1220,7 @@ export function startTabwireRouter(): void {
             connected: Boolean(port),
             browser: browserName,
             engine,
-            version: api.runtime.getManifest().version ?? "0.6.0",
+            version: api.runtime.getManifest().version ?? "0.6.1",
             activeUrl: tabs[0]?.url || "",
             settings,
             ownedTabCount: agentTabs.count(),
