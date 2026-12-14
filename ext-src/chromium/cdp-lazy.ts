@@ -227,8 +227,11 @@ export class LazyCdpManager {
     const natural = Boolean(opts.natural);
     try {
       if (action === "click" || action === "dblclick" || action === "hover") {
-        if ((action === "click" || action === "dblclick") && (opts.x === undefined || opts.y === undefined)) {
-          throw new Error(`INVALID_ACTION: trusted ${action} requires explicit x,y coordinates`);
+        if (
+          (action === "click" || action === "dblclick") &&
+          (!Number.isFinite(opts.x) || !Number.isFinite(opts.y))
+        ) {
+          throw new Error(`INVALID_ACTION: trusted ${action} requires explicit finite x,y coordinates`);
         }
         const x = opts.x ?? s.cursorX;
         const y = opts.y ?? s.cursorY;

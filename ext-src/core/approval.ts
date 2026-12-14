@@ -236,7 +236,7 @@ export function isEvalAllowedOrigin(url: string, allowed: string[]): boolean {
     return false;
   }
   const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   const hostPort = parsed.port ? `${host}:${parsed.port}` : host;
 
   return allowed.some((raw) => {
@@ -249,12 +249,12 @@ export function isEvalAllowedOrigin(url: string, allowed: string[]): boolean {
     const colon = pauth.lastIndexOf(":");
     const bracketEnd = pauth.lastIndexOf("]");
     if (colon > bracketEnd) {
-      const ph = pauth.slice(0, colon).replace(/^\[|\]$/g, "");
+      const ph = pauth.slice(0, colon).replace(/^\[|\]$/g, "").replace(/\.+$/, "");
       const pport = pauth.slice(colon + 1);
       if (pport === "*") return host === ph;
       return hostPort === `${ph}:${pport}`;
     }
-    return host === pauth.replace(/^\[|\]$/g, "");
+    return host === pauth.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   });
 }
 
@@ -440,13 +440,16 @@ export function classifyUploadRisk(
 ): GateDecision | null {
   if (isHardLockExempt(url, policy) || !policy.gateUploads) return null;
   const basenames = files.map((f) => f.split(/[\\/]/).pop() || f);
+  const allowSessionGrant = !isPaymentOrSecurityUrl(url);
   return {
     category: "upload",
     categoryLabel: "FILE UPLOAD",
-    reason: `Uploading ${files.length} local file(s) to an external origin requires confirmation (or session allow).`,
+    reason: allowSessionGrant
+      ? `Uploading ${files.length} local file(s) to an external origin requires confirmation (or session allow).`
+      : `Uploading ${files.length} local file(s) on a payment or security origin always requires explicit human approval.`,
     summary: `UPLOAD ${basenames.join(", ")}`,
     detail: files.join("\n"),
-    allowSessionGrant: !isPaymentOrSecurityUrl(url),
+    allowSessionGrant,
   };
 }
 

@@ -124,7 +124,7 @@ SNAP DIFF v1->v2 (-77% chars)
 + [@v2:e19] status "Saved"
 ```
 
-**Core capabilities included in `v0.6.0`:**
+**Core capabilities included in `v0.6.1`:**
 - **Background-first tabs and auto Tab Groups:** Agent tabs open in the background (`active: false`) inside a single colored `Tabwire` group per window (`● Tabwire (N)` while active, `Tabwire (N)` while resting, red when paused) with a closed Shadow DOM perimeter glow and instant **Pause** chip.
 - **Parallel multi-tab MCP:** Open multiple URLs at once (`tabwire_tabs` with `urls: [...]`) and fan out batches across tabs concurrently (`tabwire_batch` with `tabIds: [...]`) with per-tab lock serialization.
 - **Visual diff:** Pass `diff_against` to `tabwire_shot` or run `tabwire visual-diff <current> <baseline>` offline to get `changed_pct`, `diff_pixels`, clustered bounding boxes, and an optional annotated diff image.
@@ -238,12 +238,12 @@ await natural.smoothScroll(0, 640);
 <summary>Development, tests, and store packaging</summary>
 
 ```bash
-# Rust checks (47 passing tests)
+# Rust checks (49 passing tests)
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 
-# TypeScript / Extension / SDK checks (26 passing tests, 196 assertions)
+# TypeScript / Extension / SDK checks (27 passing tests)
 bun run typecheck
 bun test
 bun run build

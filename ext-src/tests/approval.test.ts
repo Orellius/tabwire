@@ -626,4 +626,67 @@ describe("HardLockManager anti-forgery, anti-replay, and fail-closed guarantees"
     expect(classifyActionRisk("type", "hello world", undefined, composerFp, "https://mail.google.com/mail/u/0/", parsed)).toBe(null);
     expect(classifyActionRisk("fill", "hello world", undefined, composerFp, "https://mail.google.com/mail/u/0/", parsed)).toBe(null);
   });
+
+  test("v0.6.1 hardening: CVV/payment type, role=button link, payment upload, trailing-dot host, strict runtimeId", () => {
+    const policy = parseHardLockPolicy({});
+
+    // Typing CVV or into a payment URL input must Hard-Lock with allowSessionGrant=false
+    const cvvFp: TargetFingerprint = {
+      origin: "https://shop.example.com",
+      tag: "input",
+      role: "textbox",
+      label: "Card CVV",
+      inputType: "tel",
+      formAction: "",
+      href: "",
+      isSubmit: false,
+      inForm: true,
+    };
+    const cvvDec = classifyActionRisk("type", "123", undefined, cvvFp, "https://shop.example.com/cart", policy);
+    expect(cvvDec?.category).toBe("risk_control");
+    expect(cvvDec?.allowSessionGrant).toBe(false);
+
+    const billingInput: TargetFingerprint = {
+      origin: "https://checkout.stripe.com.",
+      tag: "input",
+      role: "textbox",
+      label: "Cardholder name",
+      inputType: "text",
+      formAction: "",
+      href: "",
+      isSubmit: false,
+      inForm: true,
+    };
+    const trailingDotDec = classifyActionRisk("fill", "Alice", undefined, billingInput, "https://checkout.stripe.com./pay", policy);
+    expect(trailingDotDec?.category).toBe("risk_control");
+    expect(trailingDotDec?.allowSessionGrant).toBe(false);
+
+    // <a role="button">Send</a> is NOT a nav link and must Hard-Lock
+    const linkBtn: TargetFingerprint = {
+      origin: "https://mail.example.com",
+      tag: "a",
+      role: "button",
+      label: "Send",
+      inputType: "",
+      formAction: "",
+      href: "#",
+      isSubmit: false,
+      inForm: false,
+    };
+    expect(classifyActionRisk("click", undefined, undefined, linkBtn, "https://mail.example.com", policy)?.category).toBe("risk_control");
+
+    // Upload on payment/security origin refuses session grant
+    const payUpload = classifyUploadRisk("https://checkout.stripe.com/upload", ["/tmp/id.png"], policy);
+    expect(payUpload?.allowSessionGrant).toBe(false);
+
+    // Missing runtimeId fails closed
+    expect(
+      isValidExtensionPageSender(
+        { id: "ext-123", url: "chrome-extension://ext-123/approve.html" },
+        undefined,
+        "approve.html",
+        (p) => `chrome-extension://ext-123/${p}`
+      )
+    ).toBe(false);
+  });
 });

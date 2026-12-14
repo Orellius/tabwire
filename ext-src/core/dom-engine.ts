@@ -351,7 +351,7 @@ export function injectedSnap(opts: SnapOptions): SnapPayload {
       (el as HTMLButtonElement).disabled === true ||
       el.getAttribute("aria-disabled") === "true" ||
       undefined;
-    const isLink = tag === "a" && typ !== "submit";
+    const isLink = tag === "a" && typ !== "submit" && role.toLowerCase() !== "button";
     const risk = (tag === "input" && typ === "password") || isRiskLabel(label, !isLink) || undefined;
 
     items.push({
@@ -602,7 +602,7 @@ export async function injectedAct(opts: ActOptions): Promise<ActResult> {
     }
   } else if (plainMatch) {
     const key = plainMatch[1].toLowerCase();
-    if (opts.expectedGen && state && state.gen !== opts.expectedGen) {
+    if (opts.expectedGen !== undefined && state && state.gen !== opts.expectedGen) {
       const candidate = state.history?.[opts.expectedGen]?.[key];
       if (candidate && candidate.isConnected) {
         el = candidate;
@@ -853,7 +853,7 @@ export function injectedInspectTarget(opts: {
   const btn =
     el && typeof el.closest === "function"
       ? el.closest(
-          'button,a[href],input,select,textarea,[role="button"],[role="link"],[contenteditable="true"],[role="textbox"],form'
+          'iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[contenteditable="true"],[role="textbox"],form'
         ) || el
       : el;
   const isContentEditable = Boolean(

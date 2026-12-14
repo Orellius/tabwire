@@ -665,9 +665,44 @@ fn upsert_codex_toml_file(
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
-    let tmp = path.with_extension("tabwire.tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("failed writing {}: {e}", tmp.display()))?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tabwire.{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config"),
+        std::process::id(),
+        nonce,
+        seq
+    );
+    let tmp = path.with_file_name(tmp_name);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = existing_perms
+            .as_ref()
+            .map(|p| p.mode() & 0o777)
+            .unwrap_or(0o600);
+        opts.mode(mode);
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("failed creating {}: {e}", tmp.display()))?;
+    if let Err(e) = f.write_all(bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("failed writing {}: {e}", tmp.display()));
+    }
+    drop(f);
     if let Some(perms) = existing_perms {
         let _ = fs::set_permissions(&tmp, perms);
     }

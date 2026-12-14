@@ -2,6 +2,17 @@
 
 All notable changes to Tabwire are documented in this file.
 
+## 0.6.1 (2026-12-14)
+
+### Fixed
+- **Deep Security Hardening (`src/engine.rs`, `src/blind.rs`, `src/cdp.rs`, `src/setup.rs`, `ext-src/`):**
+  - Hardened `validate_mcp_diff_out_path` against trailing `/` and `/.` symlink traversal, ascending only on `NotFound` and re-checking `symlink_metadata` after resolution.
+  - Enforced exact `[TABWIRE:REDACTED_SECRET#<6-hex> len=<digits>]` marker syntax in `src/blind.rs` so forged prefixes cannot skip secret redaction.
+  - Prevented truncated `viewport_only=false` snaps (`max_items`) from clearing `redacted_tabs`, and made `<tabwire_page_content>` fence neutralization ASCII case-insensitive.
+  - Scoped Direct CDP `..` path validation to the pre-query segment so legitimate URLs containing `...` (such as GitHub compare links) open cleanly.
+  - Switched `src/setup.rs::atomic_write` to unique `create_new` temp files created with preserved permissions before writing bytes.
+  - Forwarded `expectedGen` to Tier-2 `locate`, fixed `expectedGen: 0` truthiness asymmetry, preserved `iframe` tag inside `<form>` during target inspection, added `Number.isFinite` checks on trusted coordinates, and stripped trailing FQDN dots across extension URL/host helpers.
+
 ## 0.6.0 (2026-12-14)
 
 ### Added
