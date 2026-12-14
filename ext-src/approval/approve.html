@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tabwire Hard Lock — Human Approval Required</title>
+  <link rel="stylesheet" href="approve.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="hdr">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Tabwire" width="22" height="22" />
+        <div>
+          <div class="title">Tabwire Hard Lock</div>
+          <div class="sub">Isolated Extension Confirmation</div>
+        </div>
+      </div>
+      <span class="cat-badge" id="cat-badge">HIGH-RISK ACTION</span>
+    </header>
+
+    <section class="banner">
+      <div class="origin-lbl">TARGET ORIGIN</div>
+      <div class="origin-val" id="origin-val">Loading…</div>
+      <div class="reason" id="reason-val"></div>
+    </section>
+
+    <section class="card">
+      <div class="row-hdr">
+        <span class="lbl">BLOCKED ACTION</span>
+        <span class="digest" id="digest-val">sha256:—</span>
+      </div>
+      <div class="summary" id="summary-val">—</div>
+      <pre class="detail" id="detail-val"></pre>
+    </section>
+
+    <div class="timer-wrap">
+      <div class="timer-bar" id="timer-bar"></div>
+    </div>
+    <div class="timer-meta">
+      <span>Fails closed automatically on close or timeout</span>
+      <span id="countdown-val">60s</span>
+    </div>
+
+    <footer class="actions">
+      <button type="button" class="btn btn-deny" id="deny-btn" autofocus>Deny</button>
+      <button type="button" class="btn btn-approve" id="approve-btn">Approve Once</button>
+    </footer>
+
+    <div class="session-row" id="session-row" hidden>
+      <button type="button" class="btn btn-session" id="session-btn">
+        Always Allow for Current Session
+      </button>
+      <div class="session-note">
+        Skips routine steps on this site • Irreversible, purchase &amp; publish always require approval
+      </div>
+    </div>
+
+    <div class="hitl-lock" id="hitl-lock" hidden>
+      Human-in-the-loop required — irreversible, financial, or high-impact actions cannot be session-allowed
+    </div>
+
+    <div class="kill-row">
+      <button type="button" class="btn-link" id="pause-btn">Deny &amp; Pause Agent Globally</button>
+    </div>
+
+    <div class="err" id="err-box" hidden></div>
+  </main>
+
+  <script src="approve.js"></script>
+</body>
+</html>

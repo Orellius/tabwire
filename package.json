@@ -1,0 +1,13 @@
+{
+  "name": "tabwire-ext",
+  "version": "0.6.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun run tools/build-ext.ts",
+    "package:store": "bun run tools/package-store.ts",
+    "test": "bun test ext-src/tests",
+    "typecheck": "bun x tsc --noEmit"
+  }
+}

@@ -1,0 +1,58 @@
+# Changelog
+
+All notable changes to Tabwire are documented in this file.
+
+## 0.6.0 (2026-12-14)
+
+### Added
+- **Visual Diff Capability (`src/img.rs`, `tabwire_shot`, `tabwire visual-diff`):** Added optional baseline image comparison on `tabwire_shot` (`diff_against`, `diff_threshold`, `diff_out` with MCP `temp_dir` containment) and standalone offline `tabwire visual-diff <current> <baseline>` CLI, computing `changed_pct`, `diff_pixels`, `total_pixels`, clustered tight `changed_boxes`, optional annotated diff output, and panic-free dimension mismatch reporting.
+- **Zero-Clone Release Bundles & Homebrew Support (`.github/workflows/release.yml`, `tools/install-release.sh`, `tools/package-store.ts`, `src/setup.rs`):** Bundled the unpacked Chromium MV3 extension (`ext/chromium/`) inside release tarballs and added standalone `tabwire-chromium-unpacked-vX.Y.Z.zip`. `install-release.sh` extracts `~/.tabwire/ext/chromium` automatically, and `tabwire setup` detects both `~/.tabwire` and Homebrew Cellar installs.
+- **Official MCP Registry Metadata (`server.json`, `.github/workflows/mcp-registry.yml`):** Added `io.github.Orellius/tabwire` manifest and GitHub OIDC publish workflow.
+
+### Fixed
+- **Secret Redactor False Positives on GitHub URLs & Repo Slugs (`src/blind.rs`, `src/snap_js.rs`, `ext-src/core/dom-engine.ts`):** Required digits in the unprefixed 3-class entropy heuristic and added schemeless URL and tightened `org/repo` slug exemptions so GitHub URLs and hyphenated slugs (e.g. `Tripo-Developer/ComfyUI-Tripo`) are preserved while real secrets, JWTs, hex/base64 tokens, and split-half high-entropy tokens remain redacted.
+
+## 0.5.0 (2026-12-12)
+
+### Added
+- **Background-First Coexistence & Auto Tab Groups (`ext-src/core/agent-tabs.ts`):** Agent-created tabs open in the background (`active: false` by default) and automatically join one colored **`Tabwire`** Tab Group per window (`● Tabwire (N)` while active, `Tabwire (N)` while resting, red on Pause). `tabs.focus` no longer steals macOS OS window focus unless `focus_window: true` is passed, and `tabwire_goto` without an explicit `tabId` reuses/creates an agent tab instead of hijacking the user's active tab.
+- **Branded Live/Resting Tab Indicator & Popup Controls (`ext-src/core/indicator.ts`, `ext-src/popup/`):** Embedded the Tabwire Rail-Switch SVG logo directly inside the floating chip and tab favicon, distinguishing active execution (`● ` + glowing dot) from resting agent tabs (`○ ` + subtle pill, preserved across SPA title rewrites). Added toolbar owned-tab counter badge and a one-click **Close All** Agent Tabs control in the popup.
+- **Parallel Multi-Tab MCP Execution (`src/main.rs`, `src/engine.rs`, `src/protocol.rs`):** Concurrent worker-thread `tools/call` dispatch with per-tab `TabLockMap` serialization, multi-URL background creation (`tabwire_tabs` with `urls: [...]` and `action: "close_owned"`), and parallel multi-tab batch fan-out (`tabwire_batch` with `tabIds: [...]`).
+- **Blind Secret Redaction & `blindenv` Bridge (`src/blind.rs`, `tabwire_blind_store`):** Zero-LLM-exposure secret redaction in DOM snapshots/URLs (`[TABWIRE:REDACTED_SECRET#hash]`) with direct TOCTOU-verified secret extraction into `blindenv`.
+- **Async Jobs & MCP Tasks `2025-11-25` (`src/jobs.rs`):** Optional `wait_ms` promotion for slow `tabwire_goto` / `tabwire_batch` calls with Unix socket wakeup notifications and delta-only output reads.
+- **Trusted Non-Risk Policy Mode (`src/policy.rs`, `src/guard.rs`):** Configurable `trusted-non-risk` mode allowing routine non-risk actions while keeping payment, security, and irreversible actions strictly hard-locked.
+
+### Fixed
+- **Unified Hard Lock & IPC Reliability:** Aligned Hard Lock policy across Rust and extension layers and hardened transient socket/IPC error handling.
+
+## 0.4.0 (2026-12-04)
+
+### Added
+- **Auto-Setup CLI (`tabwire setup`):** Auto-detects and registers Browser Native Messaging Hosts (all Chromium & Gecko browsers) and AI Agent MCP configs (Claude Desktop, Claude Code, Cursor, Windsurf, Codex CLI, and Antigravity) safely via atomic writes with `--dry-run`, `--client <id>`, and `--cws-id <id>` flags.
+- **One-Line Checksum-Verified Release Installer (`tools/install-release.sh` & `site/install.sh`):** Downloads prebuilt `darwin-arm64` / `linux-x86_64` binaries from GitHub Releases, enforces SHA-256 verification against `SHA256SUMS.txt`, and invokes `tabwire setup` with zero Rust or Bun toolchain required.
+- **Popup Live Audit Feed (`ext-src/popup/`):** Displays the 5 most recent non-sensitive agent actions directly inside the toolbar popup with color-coded outcome badges (`APPROVED`, `SESSION`, `DENIED`, `BLOCKED`, `OK`), hostnames, relative timestamps, and one-click `Clear` (never logs typed form secrets or full local paths).
+- **Static Landing & Privacy Policy Site (`site/`):** Zero-dependency dark-mode launch page for `https://tabwire.orellius.ai` plus standalone public Privacy Policy at `https://tabwire.orellius.ai/privacy` for Chrome Web Store and Firefox AMO listings.
+
+## 0.3.0 (2026-12-04)
+
+### Added
+- **Hard Lock Session Approvals (`Always Allow for Current Session`):** Routine reversible workflow steps (form `Continue`/`Save`, non-sensitive file uploads, benign WebMCP tools) can now be granted per-origin for the current session (30-minute in-memory TTL, auto-revoked on Pause or one-click **Revoke** in the popup).
+- **Strict Human-in-the-Loop Exclusion:** Irreversible, destructive, financial/purchase, public-publish/deploy/send, opaque `<iframe>`, and arbitrary `eval` controls strictly refuse session grants (`allowSessionGrant: false`) and always enforce explicit per-action confirmation.
+- **Centered Approval Window & macOS Focus Restoration:** Hard Lock approval popups open dead-center on the active monitor and automatically return macOS focus to the previously active IDE/app (e.g., Antigravity or Roblox Studio) after approval or denial (`lsappinfo` + `open -b`, zero Accessibility prompts).
+
+### Fixed
+- **Non-Submit Checkbox/Radio False Positives:** Clicking plain checkboxes or radios inside forms whose `action` URL contains `/submit/` no longer falsely triggers Hard Lock while keeping destructive checkbox labels strictly gated.
+- **Zero-Warning Mozilla AMO Build:** Removed `new Function` from `page.eval` (Chromium routes directly via lazy CDP `Runtime.evaluate`; Gecko returns `UNSUPPORTED_ON_GECKO`), bumped Gecko `strict_min_version` to `142.0`, and pinned Gecko ID to `tabwire@orellius.ai`.
+
+## 0.2.0 (2026-12-04)
+
+Initial clean-room Apache-2.0 release unifying a single ~1.5 MB Rust MCP/CLI binary with Chromium & Gecko MV3 WebExtensions, Zero-Infobar Fast Path, Natural Motion Physics, and Unbypassable Hard Lock.
+
+### Added
+- **Dual MCP + CLI Rust Host (`src/`):** Single native binary serving stdio MCP JSON-RPC 2.0, shell CLI (`tabwire status|tabs|goto|snap|act|batch|upload|shot|eval|text|debug|endpoint|serve`), authenticated localhost HTTP bridge, simultaneous multi-browser `0600` Unix socket Native Messaging Host, and 1-hop Direct CDP (`:9222`).
+- **Cross-Browser MV3 WebExtensions (`ext-src/`):** Clean-room TypeScript bundles for Chromium (`dist/chromium/`: Brave, Chrome, Edge, Vivaldi, Opera, Comet, Helium, Arc, Dia) and Gecko (`dist/gecko/`: Firefox, Zen Browser, Floorp, LibreWolf) with Zero-Infobar Tier-1 Fast Path and auto-detaching Lazy `chrome.debugger` (Tier-2).
+- **Agent-Native Token Compression & WebMCP:** Versioned refs (`@vN:eK` + `STALE_REF`), semantic DOM Diff snapshots (`-77%` chars), atomic multi-step `batch` scripts with server-side waits & assertions, and WebMCP discovery (`<form toolname>` + `document.modelContext`).
+- **Natural Motion Physics & Framework SDK (`sdk/ts/`):** Cubic Bézier pointer trajectories with minimum-jerk easing, human typing cadence with thinking pauses, momentum scroll inertia, plus clean-room adapters for Playwright, Puppeteer, and Selenium WebDriver.
+- **Unbypassable Hard Lock (`src/guard.rs`, `ext-src/core/approval.ts`, `ext-src/approval/`):** Mandatory isolated human confirmation (`chrome-extension://` / `moz-extension://` `approve.html` with `event.isTrusted`, strict `sender.id`/`sender.url` checks, SHA-256 action digest, background-only 256-bit single-use nonce, anti-TOCTOU target & full-origin checks, `ISOLATED`-world ref storage, strict navigation URL allowlist, and macOS native OS dialog fallback for Direct CDP).
+- **Sleek Active Indicator & Tab-Strip Cue (`ext-src/core/indicator.ts`):** Subtle-corner (`7px`/`5px`) closed-Shadow-DOM perimeter glow + floating `[Pause]` chip and auto-restoring live tab-strip favicon & title indicator.
+- **Interactive Live Arena & Store Packaging (`tools/`):** Reproducible head-to-head benchmark (`bun run tools/demo-server.ts`), unedited 1:1 real-time README GIF (`assets/demo.gif`), and Chrome Web Store / Firefox AMO packager (`bun run package:store`).

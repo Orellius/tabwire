@@ -1,0 +1,45 @@
+name: Publish to MCP Registry (Manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish server.json to Official MCP Registry
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify server.json version matches Cargo.toml
+        shell: bash
+        run: |
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          SERVER_VER="$(jq -r '.version' server.json)"
+          if [[ "${SERVER_VER}" != "${CARGO_VER}" ]]; then
+            echo "Version mismatch: Cargo.toml=${CARGO_VER} server.json=${SERVER_VER}" >&2
+            exit 1
+          fi
+
+      - name: Install pinned mcp-publisher (SHA-256 verified)
+        shell: bash
+        run: |
+          PUB_VER="v1.8.31"
+          PUB_SHA="ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${PUB_VER}/mcp-publisher_linux_amd64.tar.gz" -o /tmp/mcp-publisher.tar.gz
+          echo "${PUB_SHA}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          chmod +x /tmp/mcp-publisher
+          sudo mv /tmp/mcp-publisher /usr/local/bin/mcp-publisher
+
+      - name: Validate, authenticate via OIDC, and publish server.json
+        run: |
+          mcp-publisher validate server.json
+          mcp-publisher login github-oidc
+          mcp-publisher publish server.json

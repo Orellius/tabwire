@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tabwire</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hdr">
+        <div class="brand">
+          <img class="logo" src="icons/icon48.png" alt="Tabwire" width="24" height="24" />
+          <div>
+            <div class="title">Tabwire</div>
+            <div class="sub" id="meta">v0.6.0 • Detecting…</div>
+          </div>
+        </div>
+        <span class="pill" id="conn-pill">…</span>
+      </header>
+
+      <section class="card">
+        <div class="row">
+          <div>
+            <div class="label">Agent Control</div>
+            <div class="hint" id="pause-hint">Ready for local MCP / CLI</div>
+          </div>
+          <button id="pause-btn" class="btn btn-danger" type="button">Pause</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <div class="row">
+          <div class="domain-box">
+            <div class="label">Current Site</div>
+            <div class="hint mono" id="domain-text">—</div>
+          </div>
+          <button id="mute-btn" class="btn btn-ghost" type="button">Mute</button>
+        </div>
+
+        <div class="divider" id="agent-tabs-div" hidden></div>
+
+        <div class="row" id="agent-tabs-row" hidden>
+          <div class="domain-box">
+            <div class="label">Agent Tabs</div>
+            <div class="hint" id="agent-tabs-hint">0 tabs in Tabwire group</div>
+          </div>
+          <button id="close-owned-btn" class="btn btn-ghost" type="button">Close All</button>
+        </div>
+
+        <div class="divider" id="session-div" hidden></div>
+
+        <div class="row" id="session-row" hidden>
+          <div class="domain-box">
+            <div class="label">Session Approvals</div>
+            <div class="hint" id="session-hint">0 sites active</div>
+          </div>
+          <button id="revoke-btn" class="btn btn-ghost" type="button">Revoke</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="label">Active Indicator</div>
+        <div class="seg" role="group" aria-label="Indicator style">
+          <button type="button" class="seg-btn" data-style="frame+pill">Frame + Pill</button>
+          <button type="button" class="seg-btn" data-style="pill">Pill</button>
+          <button type="button" class="seg-btn" data-style="badge">Badge</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <div class="label">Recent Activity</div>
+          <button id="clear-audit-btn" class="link-btn" type="button" hidden>Clear</button>
+        </div>
+        <div id="audit-empty" class="hint">No agent actions recorded yet</div>
+        <ul id="audit-list" class="audit-list" hidden></ul>
+      </section>
+
+      <footer class="ftr">
+        <span class="hint">Apache-2.0 • Zero-Infobar Fast Path</span>
+        <button id="reconnect-btn" class="link-btn" type="button">Reconnect</button>
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

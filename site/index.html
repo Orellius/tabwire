@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tabwire | Local AI Browser Bridge</title>
+  <meta
+    name="description"
+    content="Clean-room Apache-2.0 Rust MCP and CLI bridge connecting local AI agents to signed-in Chromium and Firefox tabs in 44.7 ms with zero debugger infobar and Hard Lock."
+  />
+  <link rel="icon" type="image/png" href="assets/icon128.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <img src="assets/logo.svg" alt="Tabwire" />
+        <span>Tabwire</span>
+        <span class="brand-sub">v0.6.0</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="hide-sm" href="#proofs">Proofs</a>
+        <a class="hide-sm" href="#setup">Setup</a>
+        <a href="privacy/">Privacy</a>
+        <a class="nav-btn" href="https://orellius.ai" rel="noopener">orellius.ai ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="hero-wrap">
+    <canvas id="signal-canvas" aria-hidden="true"></canvas>
+    <div class="container">
+      <div class="hero-head">
+        <div>
+          <h1>Direct browser control for AI.</h1>
+          <p>
+            Connect local agents to signed-in Chromium and Firefox tabs in 44.7 ms, with zero yellow debugging banner.
+          </p>
+        </div>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://addons.mozilla.org/firefox/addon/tabwire/" rel="noopener">
+            Firefox &amp; Zen
+          </a>
+          <a class="btn" href="#setup">
+            <span>Chromium</span>
+            <span class="btn-tag">Unpacked</span>
+          </a>
+        </div>
+      </div>
+
+      <div class="install-bar">
+        <div class="install-cmd">
+          <span class="p">$</span>curl -fsSL https://tabwire.orellius.ai/install.sh | bash
+        </div>
+        <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+      </div>
+
+      <!-- Interactive Playable Tabwire Stage + Real Captures -->
+      <div class="stage">
+        <div class="stage-bar">
+          <div class="lights">
+            <span class="dot r"></span>
+            <span class="dot y"></span>
+            <span class="dot g"></span>
+            <span class="bar-title">tabwire · Rust ~2.2 MB · Apache-2.0 · 0600 local IPC</span>
+          </div>
+          <div class="stage-tabs" role="tablist" aria-label="Tabwire demos">
+            <button class="tab-btn" role="tab" id="tab-sim" aria-selected="true" aria-controls="panel-sim" type="button">Live Sandbox</button>
+            <button class="tab-btn" role="tab" id="tab-gif" aria-selected="false" aria-controls="panel-gif" type="button">1:1 Speed Capture</button>
+            <button class="tab-btn" role="tab" id="tab-lock" aria-selected="false" aria-controls="panel-lock" type="button">Hard Lock Modal</button>
+          </div>
+        </div>
+
+        <!-- Panel 1: Interactive Browser Batch + Hard Lock Simulator -->
+        <div class="stage-panel" id="panel-sim" role="tabpanel" aria-labelledby="tab-sim">
+          <div class="sim-grid">
+            <div class="browser-sim">
+              <div class="sim-chrome">
+                <span class="url-pill">
+                  <span style="width:7px;height:7px;border-radius:999px;background:#22c55e;"></span>
+                  <span>dashboard.live / signed-in</span>
+                </span>
+                <span class="active-pill">
+                  <span style="width:6px;height:6px;border-radius:999px;background:#f38020;"></span>
+                  <span>Tabwire Active · 0 ms infobar</span>
+                </span>
+              </div>
+
+              <div class="sim-fields">
+                <div class="field-box">
+                  <div class="field-top">
+                    <span>Workspace</span>
+                    <span class="ref-tag">@v4:e1</span>
+                  </div>
+                  <div class="field-val" id="sim-f1">Untitled</div>
+                </div>
+                <div class="field-box">
+                  <div class="field-top">
+                    <span>Connected Browsers</span>
+                    <span class="ref-tag">@v4:e2</span>
+                  </div>
+                  <div class="field-val" id="sim-f2">None selected</div>
+                </div>
+              </div>
+
+              <div class="sim-footer">
+                <span class="sim-status" id="sim-status">Idle · ready for batch</span>
+                <div class="sim-btns">
+                  <button class="mini-btn primary" id="run-batch" type="button">Run 44.7 ms Batch</button>
+                  <button class="mini-btn warn" id="trigger-lock" type="button">Test Hard Lock</button>
+                </div>
+              </div>
+
+              <div class="lock-overlay" id="lock-overlay" hidden>
+                <div class="lock-modal">
+                  <div class="lock-title">Hard Lock Intercept</div>
+                  <p class="lock-desc">
+                    Agent requested <code>CLICK @v4:e9 [RISK: Publish]</code>. Confirm before execution.
+                  </p>
+                  <div class="lock-actions">
+                    <button class="mini-btn" id="lock-deny" type="button">Deny</button>
+                    <button class="mini-btn primary" id="lock-approve" type="button">Approve Once</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sim-aside">
+              <div>
+                <div class="aside-title">Zero-Infobar Fast Path with isolated HITL safety.</div>
+                <div class="mini-metrics">
+                  <div class="mini-card">
+                    <strong class="sig">44.7 ms</strong>
+                    <span>12-action Tier-1 batch</span>
+                  </div>
+                  <div class="mini-card">
+                    <strong class="win">-77%</strong>
+                    <span>DOM diff tokens</span>
+                  </div>
+                </div>
+                <div class="decision-box" id="decision-box">
+                  Socket: ~/.tabwire/browsers/*.sock (0600) · Zero telemetry
+                </div>
+              </div>
+              <div class="aside-foot">
+                <span>Chromium + Gecko MV3</span>
+                <span>0 AMO warnings</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: Real Unedited 1:1 Speed Capture GIF -->
+        <div class="stage-panel" id="panel-gif" role="tabpanel" aria-labelledby="tab-gif" hidden>
+          <div class="media-frame">
+            <img src="assets/demo.gif" alt="Unedited 1:1 Brave capture: 12-action Tier-1 Fast Path in 44.7 ms in-page / 53 ms CLI followed by Natural Motion Bezier cursor" />
+            <div class="media-cap">
+              <span>Unedited 1:1 capture on Brave: 12 actions in 44.7 ms in-page (53 ms CLI)</span>
+              <span class="win">0 ms debugger infobar</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 3: Real Hard Lock Modal Capture -->
+        <div class="stage-panel" id="panel-lock" role="tabpanel" aria-labelledby="tab-lock" hidden>
+          <div class="media-frame">
+            <img src="assets/hard-lock.png" alt="Tabwire isolated Hard Lock human-in-the-loop confirmation popup intercepting a risky action" />
+            <div class="media-cap">
+              <span>Isolated browser confirmation popup intercepts [RISK] controls with automatic macOS focus restore</span>
+              <span class="sig">Engine-enforced</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scannable Proof Cards + Clean Expandable Drawers -->
+  <main class="container section" id="proofs">
+    <div class="stats-row">
+      <div class="stat-box">
+        <div class="stat-val sig">44.7 ms</div>
+        <div class="stat-label">12-action Tier-1 batch</div>
+        <div class="stat-note">Form fill, Shadow DOM pierce, scroll, and submit in one round-trip.</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val win">-77%</div>
+        <div class="stat-label">Token churn cut</div>
+        <div class="stat-note">Versioned <code>@vN:eK</code> refs and semantic DOM diffs between turns.</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-val">0 ms</div>
+        <div class="stat-label">Yellow debugger infobar</div>
+        <div class="stat-note">Lazy CDP attaches only for file uploads or trusted input, then detaches.</div>
+      </div>
+    </div>
+
+    <div class="drawers" id="setup">
+      <details class="drawer" open>
+        <summary>Quick Setup: Binary, Browsers &amp; MCP Auto-Wire</summary>
+        <div class="drawer-body two-col">
+          <pre class="code-block"># 1. Install SHA-256 verified Rust binary
+curl -fsSL https://tabwire.orellius.ai/install.sh | bash
+
+# 2. Wire browsers + AI agent MCP configs automatically
+tabwire setup --dry-run
+tabwire setup</pre>
+          <pre class="code-block"># 3. Inspect connected browsers and run a 1-turn batch
+tabwire status
+tabwire --browser brave batch \
+  "FILL @v1:e2 Orellius; CLICK @v1:e5; WT Saved 4000; DIFF"</pre>
+        </div>
+      </details>
+
+      <details class="drawer">
+        <summary>Simultaneous Multi-Browser IPC &amp; Architecture</summary>
+        <div class="drawer-body two-col">
+          <div>
+            <div class="kv"><span>Chromium Browsers</span><span>Brave, Chrome, Arc, Edge, Dia, Comet</span></div>
+            <div class="kv"><span>Gecko Browsers</span><span>Firefox, Zen, Floorp, LibreWolf</span></div>
+            <div class="kv"><span>IPC Boundary</span><span class="win">0600 Unix sockets in ~/.tabwire/</span></div>
+          </div>
+          <div>
+            <div class="kv"><span>Host Footprint</span><span class="sig">~2.2 MB Rust binary (MCP + CLI)</span></div>
+            <div class="kv"><span>WebMCP Support</span><span>&lt;form toolname&gt; + document.modelContext</span></div>
+            <div class="kv"><span>SDK Wrappers</span><span>Playwright, Puppeteer, Selenium</span></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="drawer" id="hard-lock">
+        <summary>Hard Lock Safety, Policy Guards &amp; Privacy Posture</summary>
+        <div class="drawer-body two-col">
+          <div>
+            <div class="kv"><span>[RISK] Interception</span><span class="sig">Publish, delete, purchase, send, eval</span></div>
+            <div class="kv"><span>Session Grants</span><span>30-min in-memory, excludes irreversible</span></div>
+            <div class="kv"><span>Focus Guard (macOS)</span><span class="win">Restores frontmost app automatically</span></div>
+          </div>
+          <div>
+            <div class="kv"><span>Blocked Uploads</span><span>.env, .pem, .key, .ssh/* refused</span></div>
+            <div class="kv"><span>Prompt-Injection Fence</span><span>&lt;tabwire_page_content&gt;</span></div>
+            <div class="kv"><span>Telemetry / Cloud</span><span class="win">Zero (read <a href="privacy/" style="text-decoration:underline;">Privacy Policy</a>)</span></div>
+          </div>
+        </div>
+      </details>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>Tabwire v0.6.0 · Apache-2.0 · Orellius Local AI Suite</span>
+      <div class="footer-links">
+        <a href="privacy/">Privacy</a>
+        <a href="https://orellius.ai" rel="noopener">orellius.ai</a>
+        <a href="https://axle.orellius.ai" rel="noopener">axle.orellius.ai</a>
+        <a href="https://github.com/Orellius/tabwire" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      // 1. Live Interactive Dot-Matrix Canvas
+      const canvas = document.getElementById("signal-canvas");
+      const ctx = canvas && canvas.getContext("2d");
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (canvas && ctx) {
+        const spacing = 36;
+        let w = 0, h = 0, dpr = 1;
+        const ptr = { x: -999, y: -999, active: false };
+        const pulses = [];
+        function resize() {
+          const r = canvas.getBoundingClientRect();
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          w = r.width; h = r.height;
+          canvas.width = Math.max(1, Math.floor(w * dpr));
+          canvas.height = Math.max(1, Math.floor(h * dpr));
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        function spawn() {
+          if (w < 40 || h < 40) return;
+          const horiz = Math.random() > 0.45;
+          const gx = Math.floor(Math.random() * Math.max(1, Math.floor(w / spacing))) * spacing;
+          const gy = Math.floor(Math.random() * Math.max(1, Math.floor(h / spacing))) * spacing;
+          const s = 1.1 + Math.random() * 0.9;
+          pulses.push({ x: gx, y: gy, vx: horiz ? (Math.random() > 0.5 ? s : -s) : 0, vy: horiz ? 0 : (Math.random() > 0.5 ? s : -s), life: 0, max: 110 + Math.random() * 70, warm: Math.random() < 0.72 });
+        }
+        resize();
+        for (let i = 0; i < 6; i++) spawn();
+        window.addEventListener("resize", resize);
+        window.addEventListener("pointermove", (e) => {
+          const r = canvas.getBoundingClientRect();
+          ptr.x = e.clientX - r.left; ptr.y = e.clientY - r.top;
+          ptr.active = ptr.x >= 0 && ptr.x <= r.width && ptr.y >= 0 && ptr.y <= r.height;
+        }, { passive: true });
+        let tick = 0;
+        function frame() {
+          ctx.clearRect(0, 0, w, h);
+          const cols = Math.ceil(w / spacing), rows = Math.ceil(h / spacing);
+          for (let r = 0; r <= rows; r++) {
+            const y = r * spacing;
+            for (let c = 0; c <= cols; c++) {
+              const x = c * spacing;
+              let a = 0.085, rad = 1, warm = false;
+              if (ptr.active) {
+                const d = Math.hypot(x - ptr.x, y - ptr.y);
+                if (d < 170) { const f = 1 - d / 170; a += f * 0.42; rad += f * 0.9; warm = d < 95; }
+              }
+              ctx.fillStyle = warm ? `rgba(243,128,32,${a.toFixed(3)})` : `rgba(226,232,240,${a.toFixed(3)})`;
+              ctx.beginPath(); ctx.arc(x, y, rad, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          if (!reduced) {
+            tick++;
+            if (tick % 38 === 0 && pulses.length < 9) spawn();
+            for (let i = pulses.length - 1; i >= 0; i--) {
+              const p = pulses[i];
+              p.x += p.vx; p.y += p.vy; p.life++;
+              const fade = Math.sin((p.life / p.max) * Math.PI);
+              const tx = p.x - Math.sign(p.vx) * 52, ty = p.y - Math.sign(p.vy) * 52;
+              const g = ctx.createLinearGradient(tx, ty, p.x, p.y);
+              const rgb = p.warm ? "243,128,32" : "148,163,184";
+              g.addColorStop(0, `rgba(${rgb},0)`);
+              g.addColorStop(1, `rgba(${rgb},${(fade * 0.45).toFixed(3)})`);
+              ctx.strokeStyle = g; ctx.lineWidth = 1.25;
+              ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(p.x, p.y); ctx.stroke();
+              if (p.life >= p.max || p.x < -80 || p.x > w + 80 || p.y < -80 || p.y > h + 80) pulses.splice(i, 1);
+            }
+            requestAnimationFrame(frame);
+          }
+        }
+        frame();
+      }
+
+      // 2. Copy install command
+      const copyBtn = document.getElementById("copy-btn");
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText("curl -fsSL https://tabwire.orellius.ai/install.sh | bash");
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1800);
+        } catch {}
+      });
+
+      // 3. Stage tabs
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+      tabs.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          tabs.forEach((t) => t.setAttribute("aria-selected", t === btn ? "true" : "false"));
+          panels.forEach((p) => { p.hidden = p.id !== btn.getAttribute("aria-controls"); });
+        });
+      });
+
+      // 4. Live Batch + Hard Lock sandbox
+      const f1 = document.getElementById("sim-f1");
+      const f2 = document.getElementById("sim-f2");
+      const simStatus = document.getElementById("sim-status");
+      const lockOverlay = document.getElementById("lock-overlay");
+      const decisionBox = document.getElementById("decision-box");
+
+      document.getElementById("run-batch").addEventListener("click", () => {
+        lockOverlay.hidden = true;
+        f1.textContent = "Orellius Studio";
+        simStatus.textContent = "Running step 1/4...";
+        setTimeout(() => {
+          f2.textContent = "Brave + Firefox (0600 IPC)";
+          simStatus.textContent = "Saved · 4/4 actions in 44.7 ms (-77% tokens)";
+          decisionBox.textContent = "Batch ok · 0 ms infobar · diff @v5 returned";
+        }, 220);
+      });
+
+      document.getElementById("trigger-lock").addEventListener("click", () => {
+        lockOverlay.hidden = false;
+      });
+      document.getElementById("lock-deny").addEventListener("click", () => {
+        lockOverlay.hidden = true;
+        decisionBox.textContent = "Hard Lock: Denied · action blocked · focus restored";
+      });
+      document.getElementById("lock-approve").addEventListener("click", () => {
+        lockOverlay.hidden = true;
+        decisionBox.textContent = "Hard Lock: Approved once · executed · focus restored";
+      });
+    })();
+  </script>
+</body>
+</html>

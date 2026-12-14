@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg1" x1="128" y1="8" x2="128" y2="248" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#09090B"/>
+    </linearGradient>
+  </defs>
+  <!-- Finalist 1: Rail-Switch (Linear / Vercel / Resend precision) -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg1)" stroke="#27272A" stroke-width="2.5"/>
+
+  <!-- Secondary opposing tab rails (muted precision zinc) -->
+  <path d="M138 66 H196 C200.4 66 204 69.6 204 74 V92 C204 96.4 200.4 100 196 100 H157 L138 66 Z" fill="#52525B"/>
+  <path d="M52 164 C52 159.6 55.6 156 60 156 H99 L118 190 H60 C55.6 190 52 186.4 52 182 V164 Z" fill="#52525B"/>
+
+  <!-- Primary unbroken live wire switch (pure crisp white) -->
+  <path d="M52 74 C52 69.6 55.6 66 60 66 H112 C117.8 66 123.1 69.1 126 74.1 L160 134 C162.9 139 168.2 142 174 142 H196 C200.4 142 204 145.6 204 150 V182 C204 186.4 200.4 190 196 190 H144 C138.2 190 132.9 186.9 130 181.9 L96 122 C93.1 117 87.8 114 82 114 H60 C55.6 114 52 110.4 52 106 V74 Z" fill="#FAFAFA"/>
+</svg>

@@ -1,0 +1,1420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tabwire Live Arena — Natural Motion vs Tier-1 Fast Path</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #111217;
+      --surface-2: #171921;
+      --border: #27272a;
+      --border-hi: #3f3f46;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --dim: #71717a;
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.15);
+      --rose: #fb7185;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #viewport-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 9000;
+    }
+
+    .shell {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 14px 18px 28px;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand svg { width: 30px; height: 30px; flex-shrink: 0; }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 11.5px;
+      margin-top: 1px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .pill.live { border-color: rgba(52, 211, 153, 0.4); background: var(--emerald-soft); color: var(--emerald); }
+    .pill.cyan { border-color: rgba(56, 189, 248, 0.4); background: var(--cyan-soft); color: var(--cyan); }
+    .pill.amber { border-color: rgba(245, 158, 11, 0.45); background: var(--amber-soft); color: var(--amber); }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button.btn {
+      appearance: none;
+      border: 1px solid var(--border-hi);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 120ms ease, border-color 120ms ease, transform 90ms ease;
+    }
+    button.btn:hover:not(:disabled) { background: #20232d; border-color: #52525b; }
+    button.btn:active:not(:disabled) { transform: scale(0.98); }
+    button.btn:disabled { opacity: 0.48; cursor: wait; }
+    button.btn.amber {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.5);
+      color: #fde68a;
+    }
+    button.btn.amber:hover:not(:disabled) { background: rgba(245, 158, 11, 0.24); }
+    button.btn.cyan {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #bae6fd;
+    }
+    button.btn.cyan:hover:not(:disabled) { background: rgba(56, 189, 248, 0.24); }
+    button.btn.primary {
+      background: #fafafa;
+      border-color: #fafafa;
+      color: #09090b;
+    }
+    button.btn.primary:hover:not(:disabled) { background: #e4e4e7; }
+
+    .toggle-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 11.5px;
+      cursor: pointer;
+      user-select: none;
+      padding: 0 4px;
+    }
+
+    /* Main two-column arena */
+    .arena {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .arena { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .panel-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 13.5px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .dot.amber { background: var(--amber); box-shadow: 0 0 8px rgba(245, 158, 11, 0.6); }
+    .dot.cyan { background: var(--cyan); box-shadow: 0 0 8px rgba(56, 189, 248, 0.6); }
+
+    .timer {
+      font-family: var(--mono);
+      font-size: 14px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .timer.amber { color: var(--amber); }
+    .timer.cyan { color: var(--cyan); }
+
+    .panel-body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .sec-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .sec-label code {
+      font-family: var(--mono);
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--dim);
+      font-weight: 500;
+    }
+
+    /* Natural Motion Stage */
+    .stage-wrap {
+      position: relative;
+      height: 204px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background:
+        radial-gradient(circle at 1px 1px, rgba(161, 161, 170, 0.14) 1px, transparent 0) 0 0 / 20px 20px,
+        #0b0c10;
+      overflow: hidden;
+    }
+    #stage-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
+    .pad {
+      position: absolute;
+      z-index: 1;
+      border: 1px solid var(--border-hi);
+      background: rgba(23, 25, 33, 0.92);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 8px 13px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+    }
+    .pad:hover { border-color: var(--amber); }
+    .pad.hit {
+      border-color: var(--emerald);
+      background: rgba(52, 211, 153, 0.15);
+      color: #a7f3d0;
+      box-shadow: 0 0 16px rgba(52, 211, 153, 0.25);
+    }
+    #pad-1 { top: 18px; left: 22px; }
+    #pad-2 { bottom: 18px; right: 24px; }
+    #pad-3 { top: 18px; right: 24px; }
+    #pad-4 { bottom: 18px; left: 22px; }
+
+    .metrics-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .metric {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+    }
+    .metric .k { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.04em; }
+    .metric .v { font-family: var(--mono); font-size: 12.5px; font-weight: 700; margin-top: 1px; font-variant-numeric: tabular-nums; }
+
+    /* Natural Typing */
+    input[type="text"], input[type="email"], select, textarea {
+      width: 100%;
+      background: #0b0c10;
+      border: 1px solid var(--border-hi);
+      border-radius: 7px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+    }
+    #nat-input { font-family: var(--mono); font-size: 12px; }
+    #nat-input:focus {
+      border-color: var(--amber);
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
+    }
+
+    .chart-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0b0c10;
+      padding: 6px 8px;
+    }
+    canvas.chart { display: block; width: 100%; }
+    #cadence-canvas { height: 76px; }
+    #scroll-canvas { height: 112px; }
+
+    /* Natural Scroll */
+    .scroll-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    #nat-scroll-box {
+      height: 138px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0b0c10;
+      padding: 6px;
+    }
+    #nat-scroll-anchor {
+      width: 100%;
+      margin-bottom: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px dashed rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.1);
+      color: #fde68a;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .scroll-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 7px;
+      margin-bottom: 4px;
+      border-radius: 5px;
+      background: var(--surface-2);
+      border: 1px solid #1f222c;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Tier-1 Fast Path Form */
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .field label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    .field.full { grid-column: 1 / -1; }
+
+    .choice-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: #0b0c10;
+    }
+    .choice-group label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin: 0;
+      font-size: 11.5px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .choice-group input { width: auto; accent-color: var(--cyan); }
+
+    .fast-extras {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .extra-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0b0c10;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .submit-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+    #fast-result {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    #fast-result.done { color: var(--emerald); font-weight: 600; }
+
+    /* Event Stream */
+    .log-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+    .tabs {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--surface-2);
+      border-color: var(--border-hi);
+      color: var(--text);
+    }
+    #event-log {
+      height: 158px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #07080b;
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.5;
+    }
+    .log-line { display: flex; gap: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .log-ts { color: var(--dim); min-width: 58px; }
+    .log-tag { font-weight: 700; min-width: 44px; }
+    .log-tag.nat { color: var(--amber); }
+    .log-tag.fast { color: var(--cyan); }
+    .log-tag.sys { color: var(--emerald); }
+    .log-msg { color: #d4d4d8; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Bottom Comparison Table */
+    .compare {
+      margin-top: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 14px;
+    }
+    .compare table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .compare th, .compare td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid #1f2027;
+    }
+    .compare th { color: var(--dim); font-weight: 600; text-transform: uppercase; font-size: 10.5px; }
+    .compare tr:last-child td { border-bottom: 0; }
+    .compare .val-amber { color: var(--amber); font-weight: 700; }
+    .compare .val-cyan { color: var(--cyan); font-weight: 700; }
+
+    /* Scroll runway below the fold so Tier-1 SCROLL down 3 / up 3 has real travel */
+    .runway {
+      margin-top: 14px;
+      min-height: 460px;
+      border: 1px dashed #1f222a;
+      border-radius: 12px;
+      padding: 16px;
+      color: var(--dim);
+      font-family: var(--mono);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewport-canvas"></canvas>
+
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="twbg" x1="128" y1="8" x2="128" y2="248" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#18181B"/>
+              <stop offset="100%" stop-color="#09090B"/>
+            </linearGradient>
+          </defs>
+          <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#twbg)" stroke="#27272A" stroke-width="2.5"/>
+          <path d="M138 66 H196 C200.4 66 204 69.6 204 74 V92 C204 96.4 200.4 100 196 100 H157 L138 66 Z" fill="#52525B"/>
+          <path d="M52 164 C52 159.6 55.6 156 60 156 H99 L118 190 H60 C55.6 190 52 186.4 52 182 V164 Z" fill="#52525B"/>
+          <path d="M52 74 C52 69.6 55.6 66 60 66 H112 C117.8 66 123.1 69.1 126 74.1 L160 134 C162.9 139 168.2 142 174 142 H196 C200.4 142 204 145.6 204 150 V182 C204 186.4 200.4 190 196 190 H144 C138.2 190 132.9 186.9 130 181.9 L96 122 C93.1 117 87.8 114 82 114 H60 C55.6 114 52 110.4 52 106 V74 Z" fill="#FAFAFA"/>
+        </svg>
+        <div>
+          <h1>
+            Tabwire Live Arena
+            <span class="pill live" id="srv-pill">127.0.0.1 • Brave Live</span>
+          </h1>
+          <div class="sub">Real-time head-to-head: Natural Motion Physics vs. Zero-Infobar Tier-1 Fast Path</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <label class="toggle-lbl">
+          <input type="checkbox" id="toggle-overlay" checked />
+          Viewport Bézier Trail
+        </label>
+        <button type="button" class="btn amber" id="run-natural-btn">Run Natural Motion</button>
+        <button type="button" class="btn cyan" id="run-fast-btn">Run Tier-1 Fast Path</button>
+        <button type="button" class="btn primary" id="run-both-btn">Run A/B Benchmark</button>
+        <button type="button" class="btn" id="reset-all-btn">Reset</button>
+      </div>
+    </header>
+
+    <section class="arena">
+      <!-- LEFT: NATURAL MOTION -->
+      <article class="panel" id="natural-panel">
+        <div class="panel-hdr">
+          <div class="panel-title">
+            <span class="dot amber"></span>
+            Natural Motion
+            <span class="pill amber">NCLICK • NTYPE • NSCROLL</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="timer amber" id="nat-timer">0.0 ms</span>
+            <button type="button" class="btn" id="replay-nat-btn" style="padding:4px 9px;font-size:11px;">Replay</button>
+          </div>
+        </div>
+
+        <div class="panel-body">
+          <div>
+            <div class="sec-label">
+              <span>1. Cubic Bézier Pointer &amp; Click Ripples</span>
+              <code>minimum-jerk easing • isTrusted</code>
+            </div>
+            <div class="stage-wrap" id="bezier-stage">
+              <canvas id="stage-canvas"></canvas>
+              <button type="button" class="pad" id="pad-1">01 • Alpha</button>
+              <button type="button" class="pad" id="pad-2">02 • Beta</button>
+              <button type="button" class="pad" id="pad-3">03 • Gamma</button>
+              <button type="button" class="pad" id="pad-4">04 • Delta</button>
+            </div>
+          </div>
+
+          <div class="metrics-row">
+            <div class="metric"><div class="k">Pads Hit</div><div class="v" id="nat-hits">0 / 4</div></div>
+            <div class="metric"><div class="k">Move Samples</div><div class="v" id="nat-moves">0</div></div>
+            <div class="metric"><div class="k">Path Length</div><div class="v" id="nat-dist">0 px</div></div>
+            <div class="metric"><div class="k">Trusted Clicks</div><div class="v" id="nat-trusted">0 / 0</div></div>
+          </div>
+
+          <div>
+            <div class="sec-label">
+              <span>2. Human Typing Cadence &amp; Thinking Pauses</span>
+              <code id="nat-type-meta">0 chars • 0 pauses</code>
+            </div>
+            <input id="nat-input" type="text" placeholder="Waiting for NTYPE human keystroke cadence..." autocomplete="off" />
+            <div class="chart-box" style="margin-top:6px;">
+              <canvas class="chart" id="cadence-canvas" data-h="76"></canvas>
+            </div>
+          </div>
+
+          <div>
+            <div class="sec-label">
+              <span>3. Momentum Scroll Inertia</span>
+              <code id="nat-scroll-meta">0 wheel ticks • 0 px</code>
+            </div>
+            <div class="scroll-grid">
+              <div id="nat-scroll-box">
+                <button type="button" id="nat-scroll-anchor">Focus Scroll Track (NCLICK)</button>
+                <div id="nat-scroll-rows"></div>
+              </div>
+              <div class="chart-box" style="display:flex;flex-direction:column;justify-content:space-between;">
+                <canvas class="chart" id="scroll-canvas" data-h="112"></canvas>
+                <div style="font-family:var(--mono);font-size:10px;color:var(--dim);display:flex;justify-content:space-between;">
+                  <span>accel -> cruise -> inertia tail</span>
+                  <span id="nat-scroll-pos">scrollTop=0</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- RIGHT: TIER-1 FAST PATH -->
+      <article class="panel" id="fast-panel">
+        <div class="panel-hdr">
+          <div class="panel-title">
+            <span class="dot cyan"></span>
+            Tier-1 Fast Path
+            <span class="pill cyan">Zero Infobar • executeScript</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="timer cyan" id="fast-timer">0.0 ms</span>
+            <button type="button" class="btn" id="replay-fast-btn" style="padding:4px 9px;font-size:11px;">Replay</button>
+          </div>
+        </div>
+
+        <div class="panel-body">
+          <form id="fast-form" autocomplete="off">
+            <div class="sec-label">
+              <span>Full Form + Shadow DOM + Scroll Batch (12 Actions)</span>
+              <code id="fast-progress">0 / 10 controls</code>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="fast-name">Operator Name (text)</label>
+                <input id="fast-name" name="name" type="text" placeholder="Waiting for FILL..." />
+              </div>
+              <div class="field">
+                <label for="fast-email">Work Email (email)</label>
+                <input id="fast-email" name="email" type="email" placeholder="name@domain.dev" />
+              </div>
+              <div class="field">
+                <label for="fast-plan">Execution Profile (select)</label>
+                <select id="fast-plan" name="plan">
+                  <option value="">Select profile…</option>
+                  <option value="tier1-fast">Tier-1 Fast Path</option>
+                  <option value="hybrid-lazy">Hybrid Lazy CDP</option>
+                  <option value="strict-policy">Strict Policy Lock</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Transport Mode (radio)</label>
+                <div class="choice-group">
+                  <label><input type="radio" id="fast-radio-t1" name="tier" value="tier1" /> Tier-1 IPC</label>
+                  <label><input type="radio" id="fast-radio-t2" name="tier" value="tier2" /> Direct CDP</label>
+                </div>
+              </div>
+              <div class="field full">
+                <label>Active Capabilities (checkboxes)</label>
+                <div class="choice-group">
+                  <label><input type="checkbox" id="fast-cb-diff" name="caps" value="diff" /> DOM Diff (-77%)</label>
+                  <label><input type="checkbox" id="fast-cb-webmcp" name="caps" value="webmcp" /> WebMCP Discovery</label>
+                  <label><input type="checkbox" id="fast-cb-shadow" name="caps" value="shadow" /> Shadow DOM Pierce</label>
+                </div>
+              </div>
+              <div class="field full">
+                <label for="fast-notes">Automation Notes (textarea)</label>
+                <textarea id="fast-notes" name="notes" rows="2" placeholder="Waiting for FILL..."></textarea>
+              </div>
+            </div>
+
+            <div class="fast-extras" style="margin-top:8px;">
+              <div class="extra-card">
+                <div style="font-size:10.5px;color:var(--muted);font-weight:600;text-transform:uppercase;">Open Shadow DOM Target</div>
+                <div id="shadow-host"></div>
+              </div>
+              <div class="extra-card">
+                <div style="font-size:10.5px;color:var(--muted);font-weight:600;text-transform:uppercase;">Viewport Scroll Probe</div>
+                <div style="font-family:var(--mono);font-size:12px;" id="fast-scroll-pill">scrollY=0px (idle)</div>
+                <div style="font-size:10.5px;color:var(--dim);" id="fast-scroll-sub">Verifies SCROLL down 3 -> up 3</div>
+              </div>
+            </div>
+
+            <div class="submit-row" style="margin-top:9px;">
+              <button type="submit" class="btn cyan" id="fast-submit">Submit Fast Form</button>
+              <span id="fast-result">Idle — click Run Tier-1 Fast Path</span>
+            </div>
+          </form>
+
+          <div>
+            <div class="log-bar">
+              <div class="sec-label" style="margin:0;">
+                <span>Live Telemetry Event Log</span>
+              </div>
+              <div class="tabs">
+                <button type="button" class="tab-btn active" data-filter="all">All</button>
+                <button type="button" class="tab-btn" data-filter="nat">Natural</button>
+                <button type="button" class="tab-btn" data-filter="fast">Fast</button>
+              </div>
+            </div>
+            <div id="event-log" role="log" aria-live="polite"></div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="compare">
+      <div class="sec-label" style="margin-bottom:6px;">
+        <span>Measured Head-to-Head Comparison</span>
+        <code id="run-status">Ready</code>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Engine Mode</th>
+            <th>CLI Batch Total</th>
+            <th>In-Page Span</th>
+            <th>Debugger Infobar</th>
+            <th>Hardware isTrusted</th>
+            <th>Telemetry Summary</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Tier-1 Fast Path</strong> (12 actions)</td>
+            <td class="val-cyan" id="cmp-fast-cli">—</td>
+            <td class="val-cyan" id="cmp-fast-dom">—</td>
+            <td>None (0ms attach)</td>
+            <td>Synthetic DOM</td>
+            <td id="cmp-fast-sum">Pending run</td>
+          </tr>
+          <tr>
+            <td><strong>Natural Motion</strong> (8 steps)</td>
+            <td class="val-amber" id="cmp-nat-cli">—</td>
+            <td class="val-amber" id="cmp-nat-dom">—</td>
+            <td>Lazy CDP auto-detach</td>
+            <td id="cmp-nat-trust">—</td>
+            <td id="cmp-nat-sum">Pending run</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="runway">
+      <div>SCROLL RUNWAY • 460px vertical travel buffer for Tier-1 SCROLL down 3 (360px) -> SCROLL up 3 verification</div>
+      <div>END OF RUNWAY • Tabwire Apache-2.0 Clean-Room Live Benchmark</div>
+    </section>
+  </main>
+
+  <script>
+    const DEMO_TOKEN = "__TABWIRE_DEMO_TOKEN__";
+
+    // Build 18 rows inside Natural scroll box
+    const rowsRoot = document.getElementById("nat-scroll-rows");
+    for (let i = 1; i <= 18; i++) {
+      const div = document.createElement("div");
+      div.className = "scroll-row";
+      div.innerHTML = `<span>Track Row #${String(i).padStart(2, "0")}</span><span>y=${i * 32}px</span>`;
+      rowsRoot.appendChild(div);
+    }
+
+    // Build Open Shadow DOM component with real button #shadow-btn
+    const shadowHost = document.getElementById("shadow-host");
+    const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+    shadowRoot.innerHTML = `
+      <style>
+        .sw-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        button {
+          appearance: none;
+          border: 1px solid rgba(56, 189, 248, 0.5);
+          background: rgba(56, 189, 248, 0.12);
+          color: #e0f2fe;
+          font-family: -apple-system, system-ui, sans-serif;
+          font-size: 11.5px;
+          font-weight: 600;
+          padding: 6px 10px;
+          border-radius: 6px;
+          cursor: pointer;
+        }
+        button.ok {
+          border-color: rgba(52, 211, 153, 0.6);
+          background: rgba(52, 211, 153, 0.18);
+          color: #a7f3d0;
+        }
+        .st { font-family: ui-monospace, monospace; font-size: 11px; color: #a1a1aa; }
+        .st.ok { color: #34d399; font-weight: 700; }
+      </style>
+      <div class="sw-wrap">
+        <button id="shadow-btn" type="button">Verify Shadow DOM</button>
+        <span class="st" id="shadow-st">Waiting</span>
+      </div>
+    `;
+    const shadowBtn = shadowRoot.getElementById("shadow-btn");
+    const shadowSt = shadowRoot.getElementById("shadow-st");
+
+    // Canvas setup
+    const vpCanvas = document.getElementById("viewport-canvas");
+    const vpCtx = vpCanvas.getContext("2d");
+    const stageEl = document.getElementById("bezier-stage");
+    const stageCanvas = document.getElementById("stage-canvas");
+    const stageCtx = stageCanvas.getContext("2d");
+    const cadenceCanvas = document.getElementById("cadence-canvas");
+    const cadenceCtx = cadenceCanvas.getContext("2d");
+    const scrollCanvas = document.getElementById("scroll-canvas");
+    const scrollCtx = scrollCanvas.getContext("2d");
+
+    function resizeCanvases() {
+      const dpr = window.devicePixelRatio || 1;
+      vpCanvas.width = Math.round(window.innerWidth * dpr);
+      vpCanvas.height = Math.round(window.innerHeight * dpr);
+      vpCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const sr = stageEl.getBoundingClientRect();
+      stageCanvas.width = Math.round(sr.width * dpr);
+      stageCanvas.height = Math.round(sr.height * dpr);
+      stageCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      for (const [c, ctx] of [[cadenceCanvas, cadenceCtx], [scrollCanvas, scrollCtx]]) {
+        const r = c.getBoundingClientRect();
+        const h = Number(c.dataset.h) || 80;
+        c.width = Math.max(100, Math.round(r.width * dpr));
+        c.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      redrawStage();
+      redrawCadence();
+      redrawScrollChart();
+    }
+
+    // State
+    let showOverlay = true;
+    let activeFilter = "all";
+    let tOrigin = performance.now();
+    const logEntries = [];
+
+    const nat = {
+      startTs: 0,
+      endTs: 0,
+      running: false,
+      hits: new Set(),
+      movePoints: [],       // { x, y, ts } in stage coordinates
+      vpTrail: [],          // { x, y, ts } in viewport coordinates
+      ripples: [],          // { x, y, t0, trusted, stageX, stageY }
+      trustedClicks: 0,
+      totalClicks: 0,
+      totalDist: 0,
+      lastPt: null,
+      keyDeltas: [],        // { ch, dt, pause, trusted }
+      lastKeyTs: 0,
+      wheelTicks: [],       // { dy, ts }
+    };
+
+    const fast = {
+      startTs: 0,
+      endTs: 0,
+      shadowHit: false,
+      maxScrollY: 0,
+      scrolledBack: false,
+      submitted: false,
+    };
+
+    function fmtMs(ms) {
+      return `${ms.toFixed(1)} ms`;
+    }
+
+    function addLog(tag, msg) {
+      const rel = performance.now() - tOrigin;
+      logEntries.push({ rel, tag, msg });
+      if (logEntries.length > 180) logEntries.shift();
+      renderLog();
+    }
+
+    function renderLog() {
+      const box = document.getElementById("event-log");
+      const visible = activeFilter === "all"
+        ? logEntries
+        : logEntries.filter((e) => e.tag === activeFilter || e.tag === "sys");
+      box.innerHTML = visible
+        .slice(-60)
+        .map((e) => {
+          const label = e.tag === "nat" ? "NAT" : e.tag === "fast" ? "FAST" : "SYS";
+          return `<div class="log-line"><span class="log-ts">+${e.rel.toFixed(0)}ms</span><span class="log-tag ${e.tag}">${label}</span><span class="log-msg">${escapeHtml(e.msg)}</span></div>`;
+        })
+        .join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    // Drawing functions
+    function redrawStage() {
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
+      stageCtx.clearRect(0, 0, w, h);
+
+      if (nat.movePoints.length > 1) {
+        for (let i = 1; i < nat.movePoints.length; i++) {
+          const a = nat.movePoints[i - 1];
+          const b = nat.movePoints[i];
+          const dt = Math.max(1, b.ts - a.ts);
+          const speed = Math.hypot(b.x - a.x, b.y - a.y) / dt;
+          if (dt > 450) continue; // Separate independent jumps cleanly
+          stageCtx.beginPath();
+          stageCtx.moveTo(a.x, a.y);
+          stageCtx.lineTo(b.x, b.y);
+          stageCtx.strokeStyle = speed > 0.7 ? "rgba(56, 189, 248, 0.9)" : "rgba(245, 158, 11, 0.9)";
+          stageCtx.lineWidth = 2.2;
+          stageCtx.lineCap = "round";
+          stageCtx.stroke();
+
+          stageCtx.fillStyle = "rgba(250, 250, 250, 0.65)";
+          stageCtx.beginPath();
+          stageCtx.arc(b.x, b.y, 1.8, 0, Math.PI * 2);
+          stageCtx.fill();
+        }
+      }
+
+      const now = performance.now();
+      for (const rp of nat.ripples) {
+        if (rp.stageX === null) continue;
+        const age = Math.min(1, (now - rp.t0) / 700);
+        const radius = 8 + age * 28;
+        stageCtx.beginPath();
+        stageCtx.arc(rp.stageX, rp.stageY, radius, 0, Math.PI * 2);
+        stageCtx.strokeStyle = rp.trusted
+          ? `rgba(52, 211, 153, ${(1 - age) * 0.9})`
+          : `rgba(56, 189, 248, ${(1 - age) * 0.9})`;
+        stageCtx.lineWidth = 2;
+        stageCtx.stroke();
+
+        // Persistent landing ring
+        stageCtx.beginPath();
+        stageCtx.arc(rp.stageX, rp.stageY, 5, 0, Math.PI * 2);
+        stageCtx.fillStyle = rp.trusted ? "rgba(52, 211, 153, 0.9)" : "rgba(56, 189, 248, 0.9)";
+        stageCtx.fill();
+      }
+    }
+
+    function redrawCadence() {
+      const w = cadenceCanvas.clientWidth;
+      const h = Number(cadenceCanvas.dataset.h) || 76;
+      cadenceCtx.clearRect(0, 0, w, h);
+
+      // Baseline grid
+      cadenceCtx.strokeStyle = "rgba(161, 161, 170, 0.14)";
+      cadenceCtx.lineWidth = 1;
+      const y130 = h - 16 - (130 / 340) * (h - 24);
+      cadenceCtx.beginPath();
+      cadenceCtx.moveTo(0, y130);
+      cadenceCtx.lineTo(w, y130);
+      cadenceCtx.stroke();
+
+      cadenceCtx.fillStyle = "#71717a";
+      cadenceCtx.font = "9px ui-monospace, monospace";
+      cadenceCtx.fillText("130ms pause threshold", 4, Math.max(10, y130 - 3));
+
+      const items = nat.keyDeltas;
+      if (!items.length) return;
+      const slot = Math.max(6, Math.min(16, (w - 8) / Math.max(items.length, 20)));
+      const barW = Math.max(4, slot - 2);
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const clamped = Math.min(340, it.dt);
+        const bh = Math.max(4, (clamped / 340) * (h - 22));
+        const x = 4 + i * slot;
+        const y = h - 14 - bh;
+        cadenceCtx.fillStyle = it.pause ? "#f59e0b" : "#38bdf8";
+        cadenceCtx.fillRect(x, y, barW, bh);
+        cadenceCtx.fillStyle = "#a1a1aa";
+        cadenceCtx.font = "9px ui-monospace, monospace";
+        cadenceCtx.fillText(it.ch === " " ? "·" : it.ch, x + 1, h - 3);
+      }
+    }
+
+    function redrawScrollChart() {
+      const w = scrollCanvas.clientWidth;
+      const h = Number(scrollCanvas.dataset.h) || 112;
+      scrollCtx.clearRect(0, 0, w, h);
+
+      // Zero axis
+      const midY = h / 2;
+      scrollCtx.strokeStyle = "rgba(161, 161, 170, 0.22)";
+      scrollCtx.beginPath();
+      scrollCtx.moveTo(0, midY);
+      scrollCtx.lineTo(w, midY);
+      scrollCtx.stroke();
+
+      scrollCtx.fillStyle = "#71717a";
+      scrollCtx.font = "9px ui-monospace, monospace";
+      scrollCtx.fillText("▲ up (-dy)", 4, 10);
+      scrollCtx.fillText("▼ down (+dy)", 4, h - 4);
+
+      const ticks = nat.wheelTicks;
+      if (!ticks.length) {
+        scrollCtx.fillStyle = "#52525b";
+        scrollCtx.font = "10.5px ui-monospace, monospace";
+        scrollCtx.fillText("Waiting for NSCROLL wheel ticks…", 8, midY - 6);
+        return;
+      }
+
+      const maxAbs = Math.max(60, ...ticks.map((t) => Math.abs(t.dy)));
+      const stepX = (w - 16) / Math.max(ticks.length, 10);
+      for (let i = 0; i < ticks.length; i++) {
+        const t = ticks[i];
+        const barH = (Math.abs(t.dy) / maxAbs) * (midY - 12);
+        const x = 8 + i * stepX;
+        const bw = Math.max(4, stepX - 3);
+        const isDown = t.dy >= 0;
+        scrollCtx.fillStyle = isDown ? "#f59e0b" : "#38bdf8";
+        if (isDown) {
+          scrollCtx.fillRect(x, midY, bw, barH);
+        } else {
+          scrollCtx.fillRect(x, midY - barH, bw, barH);
+        }
+      }
+    }
+
+    // Continuous rAF animation for smooth viewport overlay & ripples
+    function tickFrame() {
+      const now = performance.now();
+      vpCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+      if (showOverlay) {
+        // Keep last 4.5s of viewport Bézier trail
+        while (nat.vpTrail.length && now - nat.vpTrail[0].ts > 4500) {
+          nat.vpTrail.shift();
+        }
+        for (let i = 1; i < nat.vpTrail.length; i++) {
+          const a = nat.vpTrail[i - 1];
+          const b = nat.vpTrail[i];
+          if (b.ts - a.ts > 450) continue;
+          const alpha = Math.max(0, 1 - (now - b.ts) / 4500);
+          vpCtx.beginPath();
+          vpCtx.moveTo(a.x, a.y);
+          vpCtx.lineTo(b.x, b.y);
+          vpCtx.strokeStyle = `rgba(245, 158, 11, ${alpha * 0.78})`;
+          vpCtx.lineWidth = 2.4;
+          vpCtx.lineCap = "round";
+          vpCtx.stroke();
+        }
+        if (nat.vpTrail.length) {
+          const head = nat.vpTrail[nat.vpTrail.length - 1];
+          const alpha = Math.max(0, 1 - (now - head.ts) / 1800);
+          if (alpha > 0.02) {
+            vpCtx.beginPath();
+            vpCtx.arc(head.x, head.y, 5.5, 0, Math.PI * 2);
+            vpCtx.fillStyle = `rgba(245, 158, 11, ${alpha})`;
+            vpCtx.fill();
+            vpCtx.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+            vpCtx.lineWidth = 1.5;
+            vpCtx.stroke();
+          }
+        }
+        for (const rp of nat.ripples) {
+          const age = (now - rp.t0) / 850;
+          if (age > 1) continue;
+          vpCtx.beginPath();
+          vpCtx.arc(rp.x, rp.y, 8 + age * 30, 0, Math.PI * 2);
+          vpCtx.strokeStyle = rp.trusted
+            ? `rgba(52, 211, 153, ${(1 - age) * 0.95})`
+            : `rgba(56, 189, 248, ${(1 - age) * 0.95})`;
+          vpCtx.lineWidth = 2.2;
+          vpCtx.stroke();
+        }
+      }
+
+      if (nat.ripples.some((r) => now - r.t0 < 750)) {
+        redrawStage();
+      }
+      if (nat.running && nat.startTs) {
+        document.getElementById("nat-timer").textContent = fmtMs(now - nat.startTs);
+      }
+      requestAnimationFrame(tickFrame);
+    }
+
+    // Telemetry listeners
+    window.addEventListener("mousemove", (e) => {
+      const now = performance.now();
+      nat.vpTrail.push({ x: e.clientX, y: e.clientY, ts: now });
+
+      const sr = stageEl.getBoundingClientRect();
+      if (e.clientX >= sr.left && e.clientX <= sr.right && e.clientY >= sr.top && e.clientY <= sr.bottom) {
+        const sx = e.clientX - sr.left;
+        const sy = e.clientY - sr.top;
+        if (nat.lastPt && now - nat.lastPt.ts < 450) {
+          nat.totalDist += Math.hypot(sx - nat.lastPt.x, sy - nat.lastPt.y);
+        }
+        nat.lastPt = { x: sx, y: sy, ts: now };
+        nat.movePoints.push({ x: sx, y: sy, ts: now });
+        document.getElementById("nat-moves").textContent = String(nat.movePoints.length);
+        document.getElementById("nat-dist").textContent = `${Math.round(nat.totalDist)} px`;
+        redrawStage();
+      }
+    }, true);
+
+    window.addEventListener("mousedown", (e) => {
+      const sr = stageEl.getBoundingClientRect();
+      const inside = e.clientX >= sr.left && e.clientX <= sr.right && e.clientY >= sr.top && e.clientY <= sr.bottom;
+      nat.ripples.push({
+        x: e.clientX,
+        y: e.clientY,
+        t0: performance.now(),
+        trusted: Boolean(e.isTrusted),
+        stageX: inside ? e.clientX - sr.left : null,
+        stageY: inside ? e.clientY - sr.top : null,
+      });
+      if (nat.ripples.length > 30) nat.ripples.shift();
+      if (inside) redrawStage();
+    }, true);
+
+    for (const id of ["pad-1", "pad-2", "pad-3", "pad-4"]) {
+      const btn = document.getElementById(id);
+      btn.addEventListener("click", (e) => {
+        if (!nat.startTs) {
+          nat.startTs = performance.now();
+          nat.running = true;
+        }
+        nat.totalClicks++;
+        if (e.isTrusted) nat.trustedClicks++;
+        nat.hits.add(id);
+        btn.classList.add("hit");
+        document.getElementById("nat-hits").textContent = `${nat.hits.size} / 4`;
+        document.getElementById("nat-trusted").textContent = `${nat.trustedClicks} / ${nat.totalClicks}`;
+        addLog("nat", `CLICK #${id} @(${Math.round(e.clientX)},${Math.round(e.clientY)}) isTrusted=${e.isTrusted}`);
+      });
+    }
+
+    const natInput = document.getElementById("nat-input");
+    natInput.addEventListener("input", (e) => {
+      const now = performance.now();
+      if (!nat.startTs) {
+        nat.startTs = now;
+        nat.running = true;
+      }
+      const val = natInput.value;
+      const ch = e.data || val.slice(-1) || "";
+      const dt = nat.lastKeyTs ? Math.round(now - nat.lastKeyTs) : 55;
+      nat.lastKeyTs = now;
+      const pause = dt >= 130;
+      nat.keyDeltas.push({ ch, dt, pause, trusted: Boolean(e.isTrusted) });
+      const pauses = nat.keyDeltas.filter((k) => k.pause).length;
+      document.getElementById("nat-type-meta").textContent =
+        `${nat.keyDeltas.length} chars • ${pauses} pauses • isTrusted=${e.isTrusted}`;
+      redrawCadence();
+      if (pause) {
+        addLog("nat", `KEYSTROKE '${ch}' after ${dt}ms thinking pause (isTrusted=${e.isTrusted})`);
+      }
+    });
+
+    const natScrollBox = document.getElementById("nat-scroll-box");
+    document.getElementById("nat-scroll-anchor").addEventListener("click", (e) => {
+      addLog("nat", `FOCUS #nat-scroll-anchor isTrusted=${e.isTrusted}`);
+    });
+    window.addEventListener("wheel", (e) => {
+      const now = performance.now();
+      nat.wheelTicks.push({ dy: e.deltaY, ts: now });
+      if (nat.wheelTicks.length > 48) nat.wheelTicks.shift();
+      const totalAbs = Math.round(nat.wheelTicks.reduce((s, t) => s + Math.abs(t.dy), 0));
+      document.getElementById("nat-scroll-meta").textContent =
+        `${nat.wheelTicks.length} wheel ticks • ${totalAbs} px`;
+      redrawScrollChart();
+      if (nat.wheelTicks.length === 1 || nat.wheelTicks.length % 4 === 0) {
+        addLog("nat", `WHEEL deltaY=${Math.round(e.deltaY)} tick=#${nat.wheelTicks.length} isTrusted=${e.isTrusted}`);
+      }
+    }, { capture: true, passive: true });
+
+    natScrollBox.addEventListener("scroll", () => {
+      document.getElementById("nat-scroll-pos").textContent = `scrollTop=${Math.round(natScrollBox.scrollTop)}`;
+    });
+
+    // Tier-1 Fast Path instrumentation
+    function markFastStart(kind, detail, trusted) {
+      const now = performance.now();
+      if (!fast.startTs) fast.startTs = now;
+      fast.endTs = now;
+      document.getElementById("fast-timer").textContent = fmtMs(fast.endTs - fast.startTs);
+      updateFastProgress();
+      addLog("fast", `${kind} ${detail} (isTrusted=${trusted})`);
+    }
+
+    function updateFastProgress() {
+      let count = 0;
+      if (document.getElementById("fast-name").value.trim()) count++;
+      if (document.getElementById("fast-email").value.trim()) count++;
+      if (document.getElementById("fast-plan").value) count++;
+      if (document.querySelector('input[name="tier"]:checked')) count++;
+      if (document.getElementById("fast-cb-diff").checked) count++;
+      if (document.getElementById("fast-cb-webmcp").checked) count++;
+      if (document.getElementById("fast-cb-shadow").checked) count++;
+      if (document.getElementById("fast-notes").value.trim()) count++;
+      if (fast.shadowHit) count++;
+      if (fast.submitted) count++;
+      document.getElementById("fast-progress").textContent = `${count} / 10 controls`;
+    }
+
+    document.getElementById("fast-name").addEventListener("input", (e) => markFastStart("FILL", `#fast-name="${e.target.value}"`, e.isTrusted));
+    document.getElementById("fast-email").addEventListener("input", (e) => markFastStart("FILL", `#fast-email="${e.target.value}"`, e.isTrusted));
+    document.getElementById("fast-plan").addEventListener("change", (e) => markFastStart("SELECT", `#fast-plan="${e.target.value}"`, e.isTrusted));
+    document.getElementById("fast-notes").addEventListener("input", (e) => markFastStart("FILL", `#fast-notes (${e.target.value.length} chars)`, e.isTrusted));
+    for (const r of document.querySelectorAll('input[name="tier"]')) {
+      r.addEventListener("change", (e) => markFastStart("RADIO", `#${e.target.id}=${e.target.value}`, e.isTrusted));
+    }
+    for (const cb of document.querySelectorAll('input[name="caps"]')) {
+      cb.addEventListener("change", (e) => markFastStart("CHECKBOX", `#${e.target.id}=${e.target.checked}`, e.isTrusted));
+    }
+
+    shadowBtn.addEventListener("click", (e) => {
+      fast.shadowHit = true;
+      shadowBtn.classList.add("ok");
+      shadowBtn.textContent = "Shadow DOM Verified ✓";
+      shadowSt.classList.add("ok");
+      shadowSt.textContent = "Pierced ✓";
+      markFastStart("SHADOW_CLICK", "#shadow-btn inside open shadowRoot", e.isTrusted);
+    });
+
+    window.addEventListener("scroll", () => {
+      if (fast.submitted) return;
+      const sy = Math.round(window.scrollY);
+      if (sy > fast.maxScrollY) fast.maxScrollY = sy;
+      if (fast.maxScrollY >= 120 && sy <= 10 && !fast.scrolledBack) {
+        fast.scrolledBack = true;
+        document.getElementById("fast-scroll-pill").textContent = `Scrolled ${fast.maxScrollY}px & returned ✓`;
+        document.getElementById("fast-scroll-pill").style.color = "#34d399";
+        markFastStart("SCROLL", `window.scrollY peak=${fast.maxScrollY}px -> 0px`, false);
+      } else if (!fast.scrolledBack) {
+        document.getElementById("fast-scroll-pill").textContent = `scrollY=${sy}px (peak ${fast.maxScrollY}px)`;
+      }
+    }, { passive: true });
+
+    document.getElementById("fast-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      fast.submitted = true;
+      const now = performance.now();
+      if (!fast.startTs) fast.startTs = now;
+      fast.endTs = now;
+      const span = fast.endTs - fast.startTs;
+      document.getElementById("fast-timer").textContent = fmtMs(span);
+      updateFastProgress();
+      const resEl = document.getElementById("fast-result");
+      resEl.className = "done";
+      resEl.textContent = `Submitted all controls in ${span.toFixed(1)} ms (0ms debugger)`;
+      document.getElementById("cmp-fast-dom").textContent = fmtMs(span);
+      document.getElementById("cmp-fast-sum").textContent =
+        `10/10 controls • Shadow DOM=${fast.shadowHit ? "OK" : "—"} • peakScroll=${fast.maxScrollY}px`;
+      addLog("fast", `SUBMIT #fast-form complete in ${span.toFixed(1)}ms`);
+    });
+
+    // Reset helpers
+    function resetNatural() {
+      nat.startTs = 0;
+      nat.endTs = 0;
+      nat.running = false;
+      nat.hits.clear();
+      nat.movePoints = [];
+      nat.vpTrail = [];
+      nat.ripples = [];
+      nat.trustedClicks = 0;
+      nat.totalClicks = 0;
+      nat.totalDist = 0;
+      nat.lastPt = null;
+      nat.keyDeltas = [];
+      nat.lastKeyTs = 0;
+      nat.wheelTicks = [];
+      for (const id of ["pad-1", "pad-2", "pad-3", "pad-4"]) {
+        document.getElementById(id).classList.remove("hit");
+      }
+      natInput.value = "";
+      natScrollBox.scrollTop = 0;
+      document.getElementById("nat-timer").textContent = "0.0 ms";
+      document.getElementById("nat-hits").textContent = "0 / 4";
+      document.getElementById("nat-moves").textContent = "0";
+      document.getElementById("nat-dist").textContent = "0 px";
+      document.getElementById("nat-trusted").textContent = "0 / 0";
+      document.getElementById("nat-type-meta").textContent = "0 chars • 0 pauses";
+      document.getElementById("nat-scroll-meta").textContent = "0 wheel ticks • 0 px";
+      document.getElementById("nat-scroll-pos").textContent = "scrollTop=0";
+      redrawStage();
+      redrawCadence();
+      redrawScrollChart();
+    }
+
+    function resetFast() {
+      fast.startTs = 0;
+      fast.endTs = 0;
+      fast.shadowHit = false;
+      fast.maxScrollY = 0;
+      fast.scrolledBack = false;
+      fast.submitted = false;
+      document.getElementById("fast-form").reset();
+      shadowBtn.classList.remove("ok");
+      shadowBtn.textContent = "Verify Shadow DOM";
+      shadowSt.classList.remove("ok");
+      shadowSt.textContent = "Waiting";
+      document.getElementById("fast-timer").textContent = "0.0 ms";
+      document.getElementById("fast-progress").textContent = "0 / 10 controls";
+      document.getElementById("fast-scroll-pill").textContent = "scrollY=0px (idle)";
+      document.getElementById("fast-scroll-pill").style.color = "";
+      const resEl = document.getElementById("fast-result");
+      resEl.className = "";
+      resEl.textContent = "Idle — click Run Tier-1 Fast Path";
+      window.scrollTo(0, 0);
+    }
+
+    function setBusy(busy, statusText) {
+      for (const id of ["run-natural-btn", "run-fast-btn", "run-both-btn", "replay-nat-btn", "replay-fast-btn"]) {
+        document.getElementById(id).disabled = busy;
+      }
+      document.getElementById("run-status").textContent = statusText;
+    }
+
+    async function triggerServerRun(mode) {
+      tOrigin = performance.now();
+      if (mode === "natural" || mode === "both") resetNatural();
+      if (mode === "fast" || mode === "both") resetFast();
+
+      setBusy(true, `Running ${mode} via real Tabwire CLI…`);
+      addLog("sys", `Invoking real Tabwire CLI (${mode}) on Brave tab…`);
+
+      try {
+        const resp = await fetch("/api/run", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Demo-Token": DEMO_TOKEN,
+          },
+          body: JSON.stringify({ mode }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${resp.status}`);
+        }
+        if (data.fast) {
+          document.getElementById("cmp-fast-cli").textContent = `${data.fast.wallMs} ms`;
+          addLog("sys", `Fast Path CLI finished in ${data.fast.wallMs}ms (exit=${data.fast.exitCode})`);
+        }
+        if (data.natural) {
+          nat.running = false;
+          const span = nat.startTs ? performance.now() - nat.startTs : data.natural.wallMs;
+          document.getElementById("nat-timer").textContent = fmtMs(span);
+          document.getElementById("cmp-nat-cli").textContent = `${data.natural.wallMs} ms`;
+          document.getElementById("cmp-nat-dom").textContent = fmtMs(span);
+          const pct = nat.totalClicks ? Math.round((nat.trustedClicks / nat.totalClicks) * 100) : 0;
+          document.getElementById("cmp-nat-trust").textContent =
+            `${nat.trustedClicks}/${nat.totalClicks} clicks (${pct}% trusted)`;
+          const pauses = nat.keyDeltas.filter((k) => k.pause).length;
+          document.getElementById("cmp-nat-sum").textContent =
+            `${nat.movePoints.length} Bézier pts • ${nat.keyDeltas.length} chars (${pauses} pauses) • ${nat.wheelTicks.length} wheel ticks`;
+          addLog("sys", `Natural Motion CLI finished in ${data.natural.wallMs}ms (exit=${data.natural.exitCode})`);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        setBusy(false, "Completed ✓");
+      } catch (err) {
+        nat.running = false;
+        setBusy(false, `Error: ${err.message}`);
+        addLog("sys", `ERROR: ${err.message}`);
+      }
+    }
+
+    document.getElementById("run-natural-btn").addEventListener("click", () => void triggerServerRun("natural"));
+    document.getElementById("replay-nat-btn").addEventListener("click", () => void triggerServerRun("natural"));
+    document.getElementById("run-fast-btn").addEventListener("click", () => void triggerServerRun("fast"));
+    document.getElementById("replay-fast-btn").addEventListener("click", () => void triggerServerRun("fast"));
+    document.getElementById("run-both-btn").addEventListener("click", () => void triggerServerRun("both"));
+    document.getElementById("reset-all-btn").addEventListener("click", () => {
+      resetNatural();
+      resetFast();
+      logEntries.length = 0;
+      renderLog();
+      document.getElementById("run-status").textContent = "Reset";
+    });
+
+    document.getElementById("toggle-overlay").addEventListener("change", (e) => {
+      showOverlay = e.target.checked;
+    });
+
+    for (const btn of document.querySelectorAll(".tab-btn")) {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.dataset.filter;
+        for (const b of document.querySelectorAll(".tab-btn")) {
+          b.classList.toggle("active", b === btn);
+        }
+        renderLog();
+      });
+    }
+
+    // Expose clean reset hook for external benchmark scripts if needed
+    window.__tabwireDemoReset = (which) => {
+      tOrigin = performance.now();
+      if (which === "natural" || which === "all") resetNatural();
+      if (which === "fast" || which === "all") resetFast();
+      return "ok";
+    };
+
+    window.addEventListener("resize", resizeCanvases);
+    resizeCanvases();
+    requestAnimationFrame(tickFrame);
+    addLog("sys", "Tabwire Live Arena ready — click any button above to run real CLI batches.");
+  </script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Tabwire E2E Fixture</title>
+  <style>
+    body { font-family: -apple-system, system-ui, sans-serif; background: #0b1120; color: #f8fafc; padding: 14px; min-height: 1400px; margin: 0; }
+    h1 { font-size: 18px; margin: 0 0 10px; }
+    h2 { font-size: 13px; margin: 0 0 8px; color: #94a3b8; }
+    .card { background: #1e293b; border-radius: 10px; padding: 12px 14px; max-width: 680px; margin-bottom: 10px; }
+    button { padding: 6px 12px; border-radius: 7px; border: 0; cursor: pointer; margin-right: 6px; font-weight: 600; font-size: 13px; }
+    .primary { background: #38bdf8; color: #082f49; }
+    .danger { background: #ef4444; color: #fff; }
+    input[type="text"] { padding: 6px 9px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; }
+    #hidden-upload { display: none; }
+    #log { margin-top: 8px; color: #34d399; font-family: monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Tabwire Verification Arena</h1>
+
+  <div class="card">
+    <h2>WebMCP Declarative Form</h2>
+    <form id="wm-form" toolname="renameExperience" tooldescription="Rename experience title" toolautosubmit>
+      <input name="title" type="text" required placeholder="Experience Title" value="Acme Workspace" toolparamdescription="New public app name" />
+      <button type="submit" class="primary">Apply Title</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Interactive Controls &amp; Risk Tagging</h2>
+    <button id="add-btn" class="primary">Add Milestone</button>
+    <button id="pub-btn" class="danger">Publish Experience</button>
+    <button id="err-btn">Trigger Console Error</button>
+    <input id="hidden-upload" type="file" accept="image/png" />
+    <div id="milestones"></div>
+    <div id="log">Ready</div>
+  </div>
+
+  <div class="card">
+    <h2>Open Shadow DOM Widget</h2>
+    <div id="shadow-host"></div>
+  </div>
+
+  <script>
+    const log = document.getElementById('log');
+    document.getElementById('wm-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      log.textContent = 'WEBMCP_RENAMED:' + e.target.elements.title.value;
+    });
+    document.getElementById('add-btn').addEventListener('click', () => {
+      const b = document.createElement('button');
+      b.textContent = 'Milestone Unlocked';
+      document.getElementById('milestones').appendChild(b);
+      log.textContent = 'MILESTONE_ADDED';
+    });
+    document.getElementById('err-btn').addEventListener('click', () => {
+      console.error('TABWIRE_TEST_ERR_42');
+    });
+    document.getElementById('hidden-upload').addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []).map(f => f.name).join(',');
+      log.textContent = 'UPLOADED:' + files;
+    });
+
+    const host = document.getElementById('shadow-host');
+    const sr = host.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<button id="sh-btn" style="padding:8px 14px;border-radius:8px;background:#a855f7;color:#fff;border:0;font-weight:600;">Shadow Action</button>';
+    sr.getElementById('sh-btn').addEventListener('click', () => {
+      log.textContent = 'SHADOW_CLICKED';
+    });
+  </script>
+</body>
+</html>

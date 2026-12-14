@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-extensions:
+    name: Package Chrome Web Store, Unpacked & Firefox AMO zips
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test
+      - run: bun run package:store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-zips
+          path: dist/store/*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ext-chromium
+          path: dist/chromium
+
+  build-rust:
+    name: Build Rust binary (${{ matrix.target_label }})
+    needs: [build-extensions]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target_label: darwin-arm64
+          - os: ubuntu-latest
+            target_label: linux-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/download-artifact@v4
+        with:
+          name: ext-chromium
+          path: dist/chromium
+      - name: Package binary + unpacked Chromium extension archive
+        shell: bash
+        run: |
+          CARGO_VER="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" != "${CARGO_VER}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml ${CARGO_VER}" >&2
+            exit 1
+          fi
+          mkdir -p release-stage/ext release-artifacts
+          cp target/release/tabwire release-stage/tabwire
+          cp -R dist/chromium release-stage/ext/chromium
+          COPYFILE_DISABLE=1 tar -czf "release-artifacts/tabwire-${CARGO_VER}-${{ matrix.target_label }}.tar.gz" -C release-stage tabwire ext
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target_label }}
+          path: release-artifacts/*.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-rust, build-extensions]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-zips
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*
+
+  publish-mcp-registry:
+    name: Publish server.json to Official MCP Registry
+    needs: [publish-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      id-token: write
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify server.json version matches Cargo.toml and tag
+        shell: bash
+        run: |
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          SERVER_VER="$(jq -r '.version' server.json)"
+          if [[ "v${CARGO_VER}" != "${GITHUB_REF_NAME}" || "${SERVER_VER}" != "${CARGO_VER}" ]]; then
+            echo "Version mismatch: tag=${GITHUB_REF_NAME} cargo=${CARGO_VER} server.json=${SERVER_VER}" >&2
+            exit 1
+          fi
+      - name: Install pinned mcp-publisher (SHA-256 verified)
+        shell: bash
+        run: |
+          PUB_VER="v1.8.31"
+          PUB_SHA="ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${PUB_VER}/mcp-publisher_linux_amd64.tar.gz" -o /tmp/mcp-publisher.tar.gz
+          echo "${PUB_SHA}  /tmp/mcp-publisher.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/mcp-publisher.tar.gz -C /tmp mcp-publisher
+          chmod +x /tmp/mcp-publisher
+          sudo mv /tmp/mcp-publisher /usr/local/bin/mcp-publisher
+      - name: Validate, authenticate via OIDC, and publish server.json
+        run: |
+          mcp-publisher validate server.json
+          mcp-publisher login github-oidc
+          mcp-publisher publish server.json

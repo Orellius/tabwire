@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Orellius/tabwire",
+  "title": "Tabwire",
+  "description": "Cross-browser Rust MCP server & CLI with Zero-Infobar Fast Path, DOM diffs, WebMCP, and Hard Lock.",
+  "version": "0.6.0",
+  "repository": {
+    "url": "https://github.com/Orellius/tabwire",
+    "source": "github"
+  },
+  "websiteUrl": "https://tabwire.orellius.ai"
+}

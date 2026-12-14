@@ -1,0 +1,20 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Generated WebExtension bundles (built via `bun run build`)
+/dist/
+/extension/
+
+# Local runtime & OS junk
+.DS_Store
+*.pem
+*.key
+.env
+.env.*
+node_modules/
+
+# Internal research notes (kept local, excluded from repo)
+/docs/research/
+# Watchtower secret guards
+*.keystore

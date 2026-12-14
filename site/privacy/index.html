@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy | Tabwire</title>
+  <meta name="description" content="Tabwire Privacy Policy: 100% local execution, zero telemetry, zero remote servers, zero data collection." />
+  <link rel="icon" type="image/png" href="../assets/icon128.png" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../">
+        <img src="../assets/logo.svg" alt="Tabwire" />
+        <span>Tabwire</span>
+        <span class="brand-sub">/ privacy</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="../">Home</a>
+        <a class="hide-sm" href="../#hard-lock">Hard Lock</a>
+        <a class="nav-btn" href="https://orellius.ai" rel="noopener">orellius.ai ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <article class="prose-card">
+      <h1>Tabwire Privacy Policy</h1>
+      <p class="updated">Effective December 4, 2026 · Applies to Tabwire Browser Extensions (Chromium &amp; Firefox/Gecko) and the local Tabwire CLI/MCP Host.</p>
+
+      <h2>1. Zero Data Collection</h2>
+      <p>
+        <strong>Tabwire collects, stores, and transmits zero user data to any remote server.</strong>
+        We do not operate any cloud backend, analytics endpoint, telemetry collector, crash reporter, or third-party tracking service.
+      </p>
+      <ul>
+        <li>No browsing history, page content, DOM snapshots, cookies, credentials, or screenshots are ever sent outside your machine.</li>
+        <li>No usage analytics, device identifiers, IP addresses, or telemetry events are collected.</li>
+        <li>No user data is ever sold, shared with, or transferred to third parties.</li>
+      </ul>
+
+      <h2>2. 100% Local Native Messaging Communication</h2>
+      <p>
+        The Tabwire browser extension communicates exclusively with the <code>com.tabwire.bridge</code> Rust binary installed
+        locally on your own computer via standard browser Native Messaging (<code>stdio</code>) and private owner-only
+        <code>0600</code> Unix domain sockets inside <code>~/.tabwire/browsers/</code> (<code>0700</code>).
+        No outbound network connections are initiated by the extension.
+      </p>
+
+      <h2>3. Local-Only Storage</h2>
+      <ul>
+        <li><strong>Extension storage (<code>storage.local</code>):</strong> Stores only local UI preferences (<code>paused</code>, <code>mutedDomains</code>, <code>indicatorStyle</code>) on your device.</li>
+        <li><strong>In-memory session state:</strong> Per-origin routine session approvals (30-minute max TTL) and the 5-item popup Recent Activity feed live strictly in memory, never log typed field values or full local paths, and clear immediately on Pause or browser restart.</li>
+        <li><strong>Local host audit log:</strong> Non-sensitive local metadata may be appended to <code>~/.tabwire/audit.log</code> (<code>0600</code>) on your own disk only.</li>
+      </ul>
+
+      <h2>4. Permission Usage</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Permission</th>
+              <th>Purpose (100% Local)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>nativeMessaging</code></td>
+              <td>Connects solely to the locally installed <code>com.tabwire.bridge</code> Rust host on your machine.</td>
+            </tr>
+            <tr>
+              <td><code>tabs</code> &amp; <code>activeTab</code></td>
+              <td>Lists, focuses, creates, navigates, and captures visible screenshots of tabs when instructed locally.</td>
+            </tr>
+            <tr>
+              <td><code>scripting</code></td>
+              <td>Injects self-contained <code>ISOLATED</code>-world snapshot/action helpers and the closed Shadow DOM active indicator. Zero remote code.</td>
+            </tr>
+            <tr>
+              <td><code>&lt;all_urls&gt;</code></td>
+              <td>Allows automating user-selected websites and local dev servers; restricted by per-site Mute, Hard Lock, and <code>policy.toml</code>.</td>
+            </tr>
+            <tr>
+              <td><code>debugger</code> (Chromium only)</td>
+              <td>Attached lazily and auto-detached immediately for local file inputs, hardware-trusted input, and console/network debugging.</td>
+            </tr>
+            <tr>
+              <td><code>storage</code> &amp; <code>alarms</code></td>
+              <td>Saves local UI preferences and reconnects the MV3 Service Worker if the local host restarts.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>5. Contact &amp; Open Source</h2>
+      <p>
+        Tabwire is open source under the Apache-2.0 license. Questions or security reports can be submitted via
+        <a href="https://github.com/Orellius/tabwire/issues" rel="noopener">github.com/Orellius/tabwire</a>.
+      </p>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>Tabwire · Apache-2.0 · Orellius Local AI Suite</span>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="https://orellius.ai" rel="noopener">orellius.ai</a>
+        <a href="https://github.com/Orellius/tabwire" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
