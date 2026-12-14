@@ -364,7 +364,7 @@ export function startTabwireRouter(): void {
       const manifest = api.runtime.getManifest();
       return {
         ok: true,
-        version: manifest.version ?? "0.6.1",
+        version: manifest.version ?? "0.6.2",
         browser: browserName,
         engine,
         paused: settings.paused,
@@ -1123,7 +1123,7 @@ export function startTabwireRouter(): void {
       const manifest = api.runtime.getManifest();
       const hello: HostHelloEvent = {
         type: "ext_hello",
-        version: manifest.version ?? "0.6.1",
+        version: manifest.version ?? "0.6.2",
         browser: browserName,
         engine,
         capabilities: {
@@ -1220,7 +1220,7 @@ export function startTabwireRouter(): void {
             connected: Boolean(port),
             browser: browserName,
             engine,
-            version: api.runtime.getManifest().version ?? "0.6.1",
+            version: api.runtime.getManifest().version ?? "0.6.2",
             activeUrl: tabs[0]?.url || "",
             settings,
             ownedTabCount: agentTabs.count(),

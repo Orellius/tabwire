@@ -2,6 +2,11 @@
 
 All notable changes to Tabwire are documented in this file.
 
+## 0.6.2 (2026-12-14)
+
+### Fixed
+- **UTF-8 URL Redaction Safety (`src/blind.rs`):** Guarded redacted-tag boundary slicing with ASCII `b'['` checks inside byte loops in `redact_urls_in_text` and `redact_url`, preventing panics on non-ASCII UTF-8 URLs (such as Hebrew paths and queries).
+
 ## 0.6.1 (2026-12-14)
 
 ### Fixed

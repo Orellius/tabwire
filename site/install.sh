@@ -42,7 +42,7 @@ if [[ "$VERSION" == "latest" ]]; then
   VERSION="${EFFECTIVE_URL##*/}"
   if [[ -z "$VERSION" || "$VERSION" == "latest" || "$VERSION" != v* ]]; then
     echo "Failed to resolve latest release tag from ${EFFECTIVE_URL}." >&2
-    echo "Pass TABWIRE_VERSION=v0.6.1 explicitly if needed." >&2
+    echo "Pass TABWIRE_VERSION=v0.6.2 explicitly if needed." >&2
     exit 1
   fi
 fi

@@ -529,7 +529,7 @@ fn redact_urls_in_text(input: &str, count: &mut usize) -> String {
         if input[i..].starts_with("http://") || input[i..].starts_with("https://") {
             let start = i;
             while i < bytes.len() {
-                if input[i..].starts_with(REDACTED_MARKER_PREFIX) {
+                if bytes[i] == b'[' && input[i..].starts_with(REDACTED_MARKER_PREFIX) {
                     if let Some(end_rel) = input[i..].find(']') {
                         if is_valid_redacted_tag(&input[i..=i + end_rel]) {
                             i += end_rel + 1;
@@ -602,7 +602,7 @@ pub fn redact_url(url: &str) -> (String, usize) {
             }
             let seg_start = idx;
             while idx < bytes.len() {
-                if tail_str[idx..].starts_with(REDACTED_MARKER_PREFIX) {
+                if bytes[idx] == b'[' && tail_str[idx..].starts_with(REDACTED_MARKER_PREFIX) {
                     if let Some(end_rel) = tail_str[idx..].find(']') {
                         if is_valid_redacted_tag(&tail_str[idx..=idx + end_rel]) {
                             idx += end_rel + 1;
@@ -1350,5 +1350,15 @@ mod tests {
         let (u2, nu2) = redact_text(&u1);
         assert_eq!(nu2, 0);
         assert_eq!(u2, u1);
+
+        // Non-ASCII UTF-8 URL (e.g. Hebrew path/query) must never panic on byte boundary
+        let (he1, nhe1) = redact_text(&format!(
+            "https://example.com/שלום?q=עברית&token={fake_tok}"
+        ));
+        assert_eq!(nhe1, 1);
+        assert!(!he1.contains(&fake_tok));
+        let (he2, nhe2) = redact_text(&he1);
+        assert_eq!(nhe2, 0);
+        assert_eq!(he2, he1);
     }
 }
