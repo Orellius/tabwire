@@ -474,6 +474,16 @@ fn redact_bearer_tokens(input: &str, count: &mut usize) -> String {
     while let Some(idx) = find_ascii_case_insensitive(rest, "bearer ") {
         out.push_str(&rest[..idx + 7]);
         let after = &rest[idx + 7..];
+        if after.starts_with(REDACTED_MARKER_PREFIX) {
+            if let Some(end_rel) = after.find(']') {
+                let candidate = &after[..=end_rel];
+                if is_valid_redacted_tag(candidate) {
+                    out.push_str(candidate);
+                    rest = &after[end_rel + 1..];
+                    continue;
+                }
+            }
+        }
         let tok_len = after
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ']' | ')'))
             .unwrap_or(after.len());
@@ -518,10 +528,20 @@ fn redact_urls_in_text(input: &str, count: &mut usize) -> String {
     while i < bytes.len() {
         if input[i..].starts_with("http://") || input[i..].starts_with("https://") {
             let start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && !matches!(bytes[i], b'"' | b'\'' | b'<' | b'>' | b')' | b']')
-            {
+            while i < bytes.len() {
+                if input[i..].starts_with(REDACTED_MARKER_PREFIX) {
+                    if let Some(end_rel) = input[i..].find(']') {
+                        if is_valid_redacted_tag(&input[i..=i + end_rel]) {
+                            i += end_rel + 1;
+                            continue;
+                        }
+                    }
+                }
+                if bytes[i].is_ascii_whitespace()
+                    || matches!(bytes[i], b'"' | b'\'' | b'<' | b'>' | b')' | b']')
+                {
+                    break;
+                }
                 i += 1;
             }
             let (clean, n) = redact_url(&input[start..i]);
@@ -581,7 +601,18 @@ pub fn redact_url(url: &str) -> (String, usize) {
                 idx += 1;
             }
             let seg_start = idx;
-            while idx < bytes.len() && !matches!(bytes[idx], b'&' | b'#') {
+            while idx < bytes.len() {
+                if tail_str[idx..].starts_with(REDACTED_MARKER_PREFIX) {
+                    if let Some(end_rel) = tail_str[idx..].find(']') {
+                        if is_valid_redacted_tag(&tail_str[idx..=idx + end_rel]) {
+                            idx += end_rel + 1;
+                            continue;
+                        }
+                    }
+                }
+                if matches!(bytes[idx], b'&' | b'#') {
+                    break;
+                }
                 idx += 1;
             }
             let seg = &tail_str[seg_start..idx];
@@ -1306,5 +1337,18 @@ mod tests {
         let (idempotent, n2) = redact_text(&legitimate);
         assert_eq!(n2, 0);
         assert_eq!(idempotent, legitimate);
+
+        // Idempotency on Bearer and URL query param redactions (tags contain a space before `len=`)
+        let (b1, nb1) = redact_text(&format!("Authorization: Bearer {fake_tok}"));
+        assert_eq!(nb1, 1);
+        let (b2, nb2) = redact_text(&b1);
+        assert_eq!(nb2, 0);
+        assert_eq!(b2, b1);
+
+        let (u1, nu1) = redact_text(&format!("https://example.com/cb?token={fake_tok}&ok=1"));
+        assert_eq!(nu1, 1);
+        let (u2, nu2) = redact_text(&u1);
+        assert_eq!(nu2, 0);
+        assert_eq!(u2, u1);
     }
 }

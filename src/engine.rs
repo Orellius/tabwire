@@ -791,7 +791,8 @@ impl BrowserEngine {
         let max_items = args
             .get("max_items")
             .and_then(|v| v.as_u64())
-            .unwrap_or(120) as usize;
+            .unwrap_or(120)
+            .clamp(10, 400) as usize;
         let include_files = args
             .get("include_file_inputs")
             .and_then(|v| v.as_bool())

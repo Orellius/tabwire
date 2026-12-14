@@ -750,7 +750,7 @@ export function startTabwireRouter(): void {
         {
           action,
           target,
-          expectedGen: typeof args.expectedGen === "number" ? args.expectedGen : undefined,
+          expectedGen,
           value,
           direction: typeof args.direction === "string" ? args.direction : undefined,
           amount: typeof args.amount === "number" ? args.amount : undefined,

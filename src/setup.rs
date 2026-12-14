@@ -666,18 +666,22 @@ fn upsert_codex_toml_file(
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tabwire.{}.{}.tmp",
+        ".{}.tabwire.{}.{}.{}.tmp",
         path.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("config"),
         std::process::id(),
-        nonce
+        nonce,
+        seq
     );
     let tmp = path.with_file_name(tmp_name);
     let mut opts = fs::OpenOptions::new();
