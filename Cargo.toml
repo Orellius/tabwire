@@ -1,6 +1,6 @@
 [package]
 name = "tabwire"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 license = "Apache-2.0"
 description = "Cross-browser Rust MCP server and CLI for AI agents with Zero-Infobar Fast Path, DOM diffs, WebMCP, and Hard Lock"

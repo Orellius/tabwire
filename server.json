@@ -3,7 +3,7 @@
   "name": "io.github.Orellius/tabwire",
   "title": "Tabwire",
   "description": "Cross-browser Rust MCP server & CLI with Zero-Infobar Fast Path, DOM diffs, WebMCP, and Hard Lock.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "repository": {
     "url": "https://github.com/Orellius/tabwire",
     "source": "github"
