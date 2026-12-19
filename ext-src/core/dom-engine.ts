@@ -771,10 +771,14 @@ export function injectedInspectTarget(opts: {
   label: string;
   inputType: string;
   formAction: string;
+  formActionOverride?: string;
   href: string;
   isSubmit: boolean;
   inForm: boolean;
   isContentEditable?: boolean;
+  autocomplete?: string;
+  webmcpToolname?: string;
+  truncated?: boolean;
 } {
   type State = {
     gen: number;
@@ -850,59 +854,145 @@ export function injectedInspectTarget(opts: {
     }
   }
 
-  const btn =
-    el && typeof el.closest === "function"
-      ? el.closest(
-          'iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[contenteditable="true"],[role="textbox"],form'
-        ) || el
-      : el;
+  const nodeTypeGetter = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")?.get;
+  const tagGetter = Object.getOwnPropertyDescriptor(Element.prototype, "tagName")?.get;
+  const isElement = (node: unknown): node is Element =>
+    Boolean(
+      node &&
+        (nodeTypeGetter ? nodeTypeGetter.call(node) : (node as Node).nodeType) === 1
+    );
+  const safeTag = (node: unknown): string =>
+    isElement(node) ? String(tagGetter ? tagGetter.call(node) : node.tagName) : "";
+  const getAttr = (node: unknown, name: string): string | null =>
+    isElement(node) ? Element.prototype.getAttribute.call(node, name) : null;
+  const safeClosest = (node: unknown, sel: string): Element | null =>
+    isElement(node) ? Element.prototype.closest.call(node, sel) : null;
+
+  if (opts.action === "upload" && isElement(el)) {
+    const rawTag = safeTag(el);
+    const rawType = (getAttr(el, "type") || "").toLowerCase();
+    if (rawTag !== "INPUT" || rawType !== "file") {
+      const nested = Element.prototype.querySelector.call(el, 'input[type="file"]');
+      if (nested) el = nested;
+    }
+  }
+
+  const directIframe = Boolean(el && safeTag(el).toLowerCase() === "iframe");
+  const btn = directIframe
+    ? el
+    : safeClosest(
+        el,
+        'iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="checkbox"],[role="switch"],[role="option"],[role="tab"],[contenteditable="true"],[role="textbox"],form'
+      ) || el;
   const isContentEditable = Boolean(
     (el && (el as HTMLElement).isContentEditable) ||
       (btn && (btn as HTMLElement).isContentEditable) ||
-      (btn && btn.getAttribute("contenteditable") === "true")
+      (btn && getAttr(btn, "contenteditable") === "true")
   );
 
-  const tag = btn ? btn.tagName.toLowerCase() : "";
-  const role = btn ? btn.getAttribute("role") || "" : "";
-  const inputType = btn ? (btn.getAttribute("type") || "").toLowerCase() : "";
-  const form = btn
-    ? (btn as HTMLInputElement).form || (typeof btn.closest === "function" ? btn.closest("form") : null)
+  const tag = btn ? safeTag(btn).toLowerCase() : "";
+  const role = btn ? getAttr(btn, "role") || "" : "";
+  const inputType = btn ? (getAttr(btn, "type") || "").toLowerCase() : "";
+  const autocomplete = btn ? String(getAttr(btn, "autocomplete") || "") : "";
+  const rawForm = btn
+    ? ((btn as HTMLInputElement).form && safeTag((btn as HTMLInputElement).form) === "FORM"
+        ? (btn as HTMLInputElement).form
+        : null) || safeClosest(btn, "form")
     : null;
+  const form = rawForm && safeTag(rawForm) === "FORM" ? (rawForm as HTMLFormElement) : null;
+  const webmcpToolname = form ? String(getAttr(form, "toolname") || "").trim() : "";
+  const webmcpDesc = form ? String(getAttr(form, "tooldescription") || "").trim() : "";
   const isSubmit = Boolean(
     btn &&
-      ((tag === "button" && (!inputType || inputType === "submit")) ||
+      ((tag === "button" && inputType !== "button" && inputType !== "reset") ||
         (tag === "input" && (inputType === "submit" || inputType === "image")) ||
         opts.action === "webmcp") &&
       (form || inputType === "submit")
   );
-  // Visible text comes first and each field is individually bounded so verbose attributes
-  // (title/aria-label) can never push visible destructive text past the slice cap.
+  let truncated = false;
+  const capField = (raw: unknown, maxLen: number): string => {
+    const s = String(raw || "").replace(/\s+/g, " ").trim();
+    if (s.length > maxLen) {
+      truncated = true;
+      return s.slice(0, maxLen);
+    }
+    return s;
+  };
+  const defaultSubmitter =
+    opts.action === "key" && form
+      ? Element.prototype.querySelector.call(
+          form,
+          'button[type="submit"],button:not([type]),input[type="submit"],input[type="image"]'
+        )
+      : null;
+  const childAlts = isElement(btn)
+    ? Array.from(Element.prototype.querySelectorAll.call(btn, "img[alt],area[alt]"))
+        .map((n) => getAttr(n, "alt") || "")
+        .join(" ")
+    : "";
+  const labelledBy = btn
+    ? String(getAttr(btn, "aria-labelledby") || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => {
+          const node = document.getElementById(id);
+          return node ? (node as HTMLElement).innerText || node.textContent || "" : "";
+        })
+        .join(" ")
+    : "";
+  // Visible text + alt attributes come first so long aria-label/title filler cannot truncate destructive text.
   const parts = btn
     ? [
         (btn as HTMLElement).innerText,
         btn.textContent,
-        btn.getAttribute("aria-label"),
-        btn.getAttribute("value"),
-        btn.getAttribute("title"),
-        btn.getAttribute("placeholder"),
-        btn.getAttribute("name"),
+        getAttr(btn, "alt"),
+        childAlts,
+        labelledBy,
+        getAttr(btn, "aria-label"),
+        getAttr(btn, "title"),
+        getAttr(btn, "value"),
+        getAttr(btn, "placeholder"),
+        getAttr(btn, "name"),
+        webmcpDesc,
+        defaultSubmitter
+          ? (defaultSubmitter as HTMLElement).innerText ||
+            defaultSubmitter.textContent ||
+            getAttr(defaultSubmitter, "value") ||
+            getAttr(defaultSubmitter, "aria-label")
+          : "",
       ]
         .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-        .map((s) => s.replace(/\s+/g, " ").trim().slice(0, 120))
+        .map((s) => s.replace(/\s+/g, " ").trim())
+        .filter(Boolean)
     : [];
-  const label = Array.from(new Set(parts)).join(" ").slice(0, 320);
+  const labelJoined = Array.from(new Set(parts)).join(" ");
+  const rawFormAction = form
+    ? typeof getAttr(form, "action") === "string"
+      ? getAttr(form, "action") || ""
+      : typeof form.action === "string"
+        ? form.action
+        : ""
+    : "";
+  const rawFormActionOverride =
+    (btn ? getAttr(btn, "formaction") || "" : "") ||
+    (defaultSubmitter ? getAttr(defaultSubmitter, "formaction") || "" : "");
+  const rawHref = btn ? String(getAttr(btn, "href") || "") : "";
 
   return {
     origin: location.origin || location.href,
     tag,
     role,
-    label,
+    label: capField(labelJoined, 1024),
     inputType,
-    formAction: form ? String(form.getAttribute("action") || form.action || "").slice(0, 200) : "",
-    href: btn ? String(btn.getAttribute("href") || "").slice(0, 200) : "",
+    formAction: capField(rawFormAction, 1024),
+    formActionOverride: capField(rawFormActionOverride, 1024),
+    href: capField(rawHref, 1024),
     isSubmit,
     inForm: Boolean(form),
     isContentEditable,
+    autocomplete: capField(autocomplete, 128),
+    webmcpToolname: capField(webmcpToolname, 128),
+    truncated,
   };
 }
 

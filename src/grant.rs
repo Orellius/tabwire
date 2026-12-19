@@ -773,7 +773,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn percent_decode_bounded(input: &str) -> Option<String> {
+pub(crate) fn percent_decode_bounded(input: &str) -> Option<String> {
     let mut cur = input.to_string();
     // Decode up to 5 passes; if valid %XX escapes remain afterward, fail closed (None -> Hard Floor).
     for _ in 0..5 {
@@ -896,6 +896,29 @@ pub(crate) fn tokenize_ascii(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split tokens strictly across `lower -> UPPER` camelCase boundaries while preserving
+/// tokens like `EnableOAuth2` -> `["enable", "oauth2"]` and `userLogin` -> `["user", "login"]`.
+pub(crate) fn tokenize_ascii_case_only(text: &str) -> Vec<String> {
+    let norm = strip_invisible_and_niqqud(text);
+    let chars: Vec<char> = norm.chars().collect();
+    let mut spaced = String::with_capacity(norm.len() + 8);
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if i > 0 {
+            let p = chars[i - 1];
+            if p.is_ascii_lowercase() && c.is_ascii_uppercase() {
+                spaced.push(' ');
+            }
+        }
+        spaced.push(c.to_ascii_lowercase());
+    }
+    spaced
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Split tokens across camelCase, acronym (`DELETEAccount`), and digit/alpha (`2FADelete`) boundaries.
 pub(crate) fn tokenize_ascii_subtokens(text: &str) -> Vec<String> {
     let norm = strip_invisible_and_niqqud(text);
@@ -910,6 +933,33 @@ pub(crate) fn tokenize_ascii_subtokens(text: &str) -> Vec<String> {
                 || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && next_lower)
                 || (p.is_ascii_alphabetic() && c.is_ascii_digit())
                 || (p.is_ascii_digit() && c.is_ascii_alphabetic())
+            {
+                spaced.push(' ');
+            }
+        }
+        spaced.push(c.to_ascii_lowercase());
+    }
+    spaced
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Acronym-preserving split (`2FAPublish` -> `["2fa", "publish"]`, keeping digits attached to acronyms).
+pub(crate) fn tokenize_ascii_keep_digits(text: &str) -> Vec<String> {
+    let norm = strip_invisible_and_niqqud(text);
+    let chars: Vec<char> = norm.chars().collect();
+    let mut spaced = String::with_capacity(norm.len() + 8);
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if i > 0 {
+            let p = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if (p.is_ascii_lowercase() && (c.is_ascii_uppercase() || c.is_ascii_digit()))
+                || ((p.is_ascii_uppercase() || p.is_ascii_digit())
+                    && c.is_ascii_uppercase()
+                    && next_lower)
             {
                 spaced.push(' ');
             }
@@ -944,6 +994,42 @@ fn strip_hebrew_prefixes(token: &str) -> Vec<&str> {
     out
 }
 
+/// High-signal compound security token check catching forms like `OAuth2Callback`,
+/// `OAuth2Connect`, `ENABLE2FA`, `ENABLEOAUTH2`, `ResetTOTP`, and `DisableMFA`.
+pub(crate) fn contains_high_signal_compound(text: &str) -> bool {
+    let norm = strip_invisible_and_niqqud(text).to_ascii_lowercase();
+    for tok in norm.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if tok.is_empty() {
+            continue;
+        }
+        if tok.contains("oauth2") || tok.contains("totp") {
+            return true;
+        }
+        if tok.contains("2fa") {
+            let is_embedded_num = tok
+                .match_indices("2fa")
+                .all(|(idx, _)| idx > 0 && tok.as_bytes()[idx - 1].is_ascii_digit());
+            if !is_embedded_num {
+                return true;
+            }
+        }
+        if tok.contains("mfa")
+            && (tok == "mfa"
+                || tok.starts_with("mfa")
+                || tok.ends_with("mfa")
+                || [
+                    "enable", "disable", "reset", "setup", "verify", "manage", "publish", "send",
+                    "submit",
+                ]
+                .iter()
+                .any(|p| tok.starts_with(p)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns true if `url` hits any Hard Floor URL rule (`protected`, `paymentHosts`, or
 /// `sensitiveUrlTokens`, including bounded percent-decoding and decoded text checks).
 pub fn is_hard_floor_url(url: &str) -> bool {
@@ -953,7 +1039,8 @@ pub fn is_hard_floor_url(url: &str) -> bool {
     let Some(decoded_raw) = percent_decode_bounded(url) else {
         return true;
     };
-    let decoded = strip_invisible_and_niqqud(&decoded_raw).to_ascii_lowercase();
+    let decoded_cased = strip_invisible_and_niqqud(&decoded_raw);
+    let decoded = decoded_cased.to_ascii_lowercase();
     if is_protected_browser_url(&decoded) || is_payment_or_security_url(&decoded) {
         return true;
     }
@@ -970,30 +1057,39 @@ pub fn is_hard_floor_url(url: &str) -> bool {
             }
         }
     }
-    let after_scheme = decoded
+    let after_scheme = decoded_cased
         .split_once("://")
         .map(|(_, rest)| rest)
-        .unwrap_or(&decoded);
-    let tokens: Vec<String> = tokenize_ascii(after_scheme);
-    if tokens
-        .iter()
-        .any(|tok| hf.sensitive_url_tokens.contains(tok))
-    {
-        return true;
+        .unwrap_or(&decoded_cased);
+    for tokens in [
+        tokenize_ascii(after_scheme),
+        tokenize_ascii_case_only(after_scheme),
+        tokenize_ascii_keep_digits(after_scheme),
+        tokenize_ascii_subtokens(after_scheme),
+    ] {
+        if tokens
+            .iter()
+            .any(|tok| hf.sensitive_url_tokens.contains(tok))
+        {
+            return true;
+        }
+        if tokens.windows(2).any(|w| {
+            (w[0] == "api" && (w[1] == "key" || w[1] == "keys"))
+                || (w[0] == "sign" && w[1] == "in")
+                || (w[0] == "log" && w[1] == "in")
+                || (w[0] == "access" && w[1] == "token")
+        }) {
+            return true;
+        }
     }
-    if tokens.windows(2).any(|w| {
-        (w[0] == "api" && (w[1] == "key" || w[1] == "keys"))
-            || (w[0] == "sign" && w[1] == "in")
-            || (w[0] == "log" && w[1] == "in")
-            || (w[0] == "access" && w[1] == "token")
-    }) {
-        return true;
-    }
-    is_hard_floor_text(after_scheme)
+    is_hard_floor_text(after_scheme) || contains_high_signal_compound(after_scheme)
 }
 
 /// Returns true if control text matches any unbypassable Hard Floor word or phrase.
 pub fn is_hard_floor_text(text: &str) -> bool {
+    if contains_high_signal_compound(text) {
+        return true;
+    }
     let hf = hard_floor_lists();
     let heb_tokens = tokenize_hebrew(text);
     if !heb_tokens.is_empty() {
@@ -1022,7 +1118,12 @@ pub fn is_hard_floor_text(text: &str) -> bool {
         }
     }
 
-    for tokens in [tokenize_ascii(text), tokenize_ascii_subtokens(text)] {
+    for tokens in [
+        tokenize_ascii(text),
+        tokenize_ascii_case_only(text),
+        tokenize_ascii_keep_digits(text),
+        tokenize_ascii_subtokens(text),
+    ] {
         if tokens.is_empty() {
             continue;
         }
@@ -1205,8 +1306,18 @@ pub fn evaluate_request_scope(req: &GrantCheckRequest<'_>) -> Option<(String, Ve
             }
             if let Some(fp) = req.fp {
                 if fp.truncated
+                    || fp.tag.eq_ignore_ascii_case("iframe")
+                    || fp.input_type.eq_ignore_ascii_case("password")
+                    || fp.input_type.eq_ignore_ascii_case("hidden")
+                    || is_sensitive_autocomplete(&fp.autocomplete)
                     || !fp.webmcp_toolname.is_empty()
                     || !is_allowed_grant_label(&fp.label)
+                {
+                    return None;
+                }
+                if fp.origin.is_empty()
+                    || canonical_origin(&fp.origin, false).ok().as_deref() != Some(origin.as_str())
+                    || is_hard_floor_url(&fp.origin)
                 {
                     return None;
                 }
@@ -3236,6 +3347,9 @@ mod tests {
             btn_fp("https://x.com", "Publish 2FADelete"),
             btn_fp("https://x.com", "Publish 2FA"),
             btn_fp("https://x.com", "Enable 2FA"),
+            btn_fp("https://x.com", "Publish Enable2FA"),
+            btn_fp("https://x.com", "Publish 2FAPublish"),
+            btn_fp("https://x.com", "Publish EnableOAuth2"),
             btn_fp("https://x.com", "Publish oauth2"),
             btn_fp("https://x.com", "Publish resetPassword"),
             btn_fp("https://x.com", "פרסם והמחיקה"),
@@ -3335,13 +3449,60 @@ mod tests {
             .verify_stored("grt_noleg123456", None, None, now)
             .is_err());
 
-        // 8. Standalone `2FA` / `oauth2` remain caught in guard.rs too
+        // 8. Standalone `2FA` / `oauth2` and compound tokens remain caught in guard.rs and URLs too
         assert!(crate::guard::contains_always_hitl_keyword_scoped(
             "Enable 2FA",
             true
         ));
+        assert!(crate::guard::contains_always_hitl_keyword_scoped(
+            "Publish oauth2",
+            true
+        ));
+        assert!(crate::guard::contains_always_hitl_keyword_scoped(
+            "Enable2FA",
+            true
+        ));
+        assert!(crate::guard::contains_always_hitl_keyword_scoped(
+            "EnableOAuth2",
+            true
+        ));
+        assert!(is_hard_floor_url("https://x.com/userLogin"));
+        assert!(is_hard_floor_url("https://x.com/enableOAuth2"));
+        assert!(is_hard_floor_url("https://x.com/OAuth2Callback"));
+        assert!(is_hard_floor_text("OAuth2Connect"));
+        assert!(is_hard_floor_text("OAuth2Consent"));
+        assert!(is_hard_floor_text("ENABLE2FA"));
+        assert!(is_hard_floor_text("ENABLEOAUTH2"));
+        assert!(is_hard_floor_text("DisableMFA"));
+        assert!(is_hard_floor_text("ResetTOTP"));
         assert!(is_hard_floor_text("2FA"));
         assert!(is_hard_floor_text("oauth2"));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/userCheckout"
+        ));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/enableOAuth2"
+        ));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/OAuth2Callback"
+        ));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/ch%E2%80%8Beckout"
+        ));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/сheckout"
+        ));
+        assert!(crate::guard::is_payment_or_security_url(
+            "https://x.com/%6f%61%75%74%68%32"
+        ));
+        assert!(crate::guard::contains_always_hitl_keyword_scoped(
+            "OAuth2Connect",
+            true
+        ));
+        assert!(crate::guard::contains_always_hitl_keyword_scoped(
+            "ENABLE2FA",
+            true
+        ));
 
         // 9. Broken audit file (0644) fails closed WITHOUT burning `used`
         #[cfg(unix)]

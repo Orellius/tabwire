@@ -282,7 +282,11 @@ fn tokenize_hebrew(text: &str) -> Vec<String> {
 /// or account-security/credential flow that MUST remain Hard-Blocked.
 pub fn is_payment_or_security_url(url: &str) -> bool {
     let rp = risk_policy();
-    let lower = url.to_ascii_lowercase();
+    let Some(decoded_raw) = crate::grant::percent_decode_bounded(url) else {
+        return true;
+    };
+    let cleaned = crate::grant::strip_invisible_and_niqqud(&decoded_raw);
+    let lower = cleaned.to_ascii_lowercase();
     let host = extract_host(&lower).unwrap_or_default();
     if rp
         .payment_hosts
@@ -291,14 +295,24 @@ pub fn is_payment_or_security_url(url: &str) -> bool {
     {
         return true;
     }
-    let path_and_query = lower
+    let path_and_query = cleaned
         .split_once("://")
         .map(|(_, rest)| rest)
-        .unwrap_or(&lower);
-    path_and_query
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .any(|t| rp.sensitive_url_tokens.contains(t))
+        .unwrap_or(&cleaned);
+    if crate::grant::contains_high_signal_compound(path_and_query) {
+        return true;
+    }
+    for tokens in [
+        crate::grant::tokenize_ascii(path_and_query),
+        crate::grant::tokenize_ascii_case_only(path_and_query),
+        crate::grant::tokenize_ascii_keep_digits(path_and_query),
+        crate::grant::tokenize_ascii_subtokens(path_and_query),
+    ] {
+        if tokens.iter().any(|t| rp.sensitive_url_tokens.contains(t)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// True when text matches an irreversible, destructive, financial/purchase, public-broadcast,
@@ -327,8 +341,14 @@ pub fn contains_always_hitl_keyword_scoped(text: &str, include_action_only: bool
         }
     }
 
+    if crate::grant::contains_high_signal_compound(text) {
+        return true;
+    }
+
     for tokens in [
         crate::grant::tokenize_ascii(text),
+        crate::grant::tokenize_ascii_case_only(text),
+        crate::grant::tokenize_ascii_keep_digits(text),
         crate::grant::tokenize_ascii_subtokens(text),
     ] {
         if tokens.is_empty() {
@@ -737,6 +757,37 @@ pub fn compute_action_digest(
     sha256_hex(canonical.as_bytes())
 }
 
+/// Cross-language canonical digest binding a host-verified scoped grant to an exact extension action.
+/// Matches `computeHostGrantDigest` in `ext-src/core/approval.ts` byte-for-byte.
+pub fn compute_host_grant_digest(
+    category: RiskCategory,
+    tab_id: &str,
+    fp: &TargetFingerprint,
+    payload: &str,
+) -> String {
+    let mut map: std::collections::BTreeMap<&'static str, serde_json::Value> =
+        std::collections::BTreeMap::new();
+    map.insert("autocomplete", json!(fp.autocomplete));
+    map.insert("category", json!(category));
+    map.insert("formAction", json!(fp.form_action));
+    map.insert("formActionOverride", json!(fp.form_action_override));
+    map.insert("href", json!(fp.href));
+    map.insert("inForm", json!(fp.in_form));
+    map.insert("inputType", json!(fp.input_type));
+    map.insert("isSubmit", json!(fp.is_submit));
+    map.insert("label", json!(fp.label));
+    map.insert("origin", json!(fp.origin));
+    map.insert("payload", json!(payload));
+    map.insert("role", json!(fp.role));
+    map.insert("tabId", json!(tab_id));
+    map.insert("tag", json!(fp.tag));
+    map.insert("webmcpToolname", json!(fp.webmcp_toolname));
+    let mut buf = Vec::from(&b"tabwire-host-grant-v1\0"[..]);
+    let json_bytes = serde_json::to_vec(&map).expect("canonical host-grant map serializes");
+    buf.extend_from_slice(&json_bytes);
+    sha256_hex(&buf)
+}
+
 /// Generates Direct-CDP JS that inspects the exact element to be acted upon
 /// (supporting `@vN:eK`, `@eK`, CSS/Shadow selectors, raw `(x,y)` hit-test, activeElement, and WebMCP).
 pub fn cdp_inspect_target_js(
@@ -796,23 +847,36 @@ pub fn cdp_inspect_target_js(
       el = inner;
     }}
   }}
-  const directIframe = el && el.tagName && el.tagName.toLowerCase() === 'iframe';
+  const nodeTypeGetter = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeType')?.get;
+  const tagGetter = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
+  const isElement = (node) => Boolean(node && (nodeTypeGetter ? nodeTypeGetter.call(node) : node.nodeType) === 1);
+  const getAttr = (node, name) => (isElement(node) ? Element.prototype.getAttribute.call(node, name) : null);
+  const safeTag = (node) => (isElement(node) ? String(tagGetter ? tagGetter.call(node) : node.tagName) : '');
+  const safeClosest = (node, sel) => (isElement(node) ? Element.prototype.closest.call(node, sel) : null);
+  if (action === 'upload' && isElement(el)) {{
+    const rawTag = safeTag(el);
+    const rawType = (getAttr(el, 'type') || '').toLowerCase();
+    if (rawTag !== 'INPUT' || rawType !== 'file') {{
+      const nested = Element.prototype.querySelector.call(el, 'input[type="file"]');
+      if (nested) el = nested;
+    }}
+  }}
+  const directIframe = Boolean(el && safeTag(el).toLowerCase() === 'iframe');
   const btn = directIframe
     ? el
-    : (el && el.closest
-        ? (el.closest('iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="checkbox"],[role="switch"],[role="option"],[role="tab"],[contenteditable="true"],[role="textbox"],form') || el)
-        : el);
-  const isContentEditable = Boolean((el && el.isContentEditable) || (btn && btn.isContentEditable) || (btn && btn.getAttribute && btn.getAttribute('contenteditable') === 'true'));
-  const tag = btn ? btn.tagName.toLowerCase() : '';
-  const role = btn ? (btn.getAttribute('role') || '') : '';
-  const inputType = btn ? (btn.getAttribute('type') || '').toLowerCase() : '';
-  const autocomplete = btn ? String(btn.getAttribute('autocomplete') || '') : '';
-  const form = btn ? ((btn.form && btn.form.tagName === 'FORM' ? btn.form : null) || (btn.closest ? btn.closest('form') : null)) : null;
-  const webmcpToolname = form ? String(form.getAttribute('toolname') || '').trim() : '';
-  const webmcpDesc = form ? String(form.getAttribute('tooldescription') || '').trim() : '';
+    : (safeClosest(el, 'iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="checkbox"],[role="switch"],[role="option"],[role="tab"],[contenteditable="true"],[role="textbox"],form') || el);
+  const isContentEditable = Boolean((el && el.isContentEditable) || (btn && btn.isContentEditable) || (btn && getAttr(btn, 'contenteditable') === 'true'));
+  const tag = btn ? safeTag(btn).toLowerCase() : '';
+  const role = btn ? (getAttr(btn, 'role') || '') : '';
+  const inputType = btn ? (getAttr(btn, 'type') || '').toLowerCase() : '';
+  const autocomplete = btn ? String(getAttr(btn, 'autocomplete') || '') : '';
+  const rawForm = btn ? ((btn.form && safeTag(btn.form) === 'FORM' ? btn.form : null) || safeClosest(btn, 'form')) : null;
+  const form = rawForm && safeTag(rawForm) === 'FORM' ? rawForm : null;
+  const webmcpToolname = form ? String(getAttr(form, 'toolname') || '').trim() : '';
+  const webmcpDesc = form ? String(getAttr(form, 'tooldescription') || '').trim() : '';
   const isSubmit = Boolean(
     btn && (
-      (tag === 'button' && (!inputType || inputType === 'submit')) ||
+      (tag === 'button' && inputType !== 'button' && inputType !== 'reset') ||
       (tag === 'input' && (inputType === 'submit' || inputType === 'image')) ||
       action === 'webmcp'
     ) && (form || inputType === 'submit')
@@ -824,35 +888,35 @@ pub fn cdp_inspect_target_js(
     return s;
   }};
   const defaultSubmitter = (action === 'key' && form)
-    ? form.querySelector('button[type="submit"],button:not([type]),input[type="submit"],input[type="image"]')
+    ? Element.prototype.querySelector.call(form, 'button[type="submit"],button:not([type]),input[type="submit"],input[type="image"]')
     : null;
-  const labelledBy = btn && btn.getAttribute ? String(btn.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => {{
+  const labelledBy = btn ? String(getAttr(btn, 'aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => {{
     const node = document.getElementById(id);
     return node ? (node.innerText || node.textContent || '') : '';
   }}).join(' ') : '';
-  const childAlts = btn && btn.querySelectorAll
-    ? Array.from(btn.querySelectorAll('img[alt],area[alt]')).map(n => n.getAttribute('alt') || '').join(' ')
+  const childAlts = isElement(btn)
+    ? Array.from(Element.prototype.querySelectorAll.call(btn, 'img[alt],area[alt]')).map(n => getAttr(n, 'alt') || '').join(' ')
     : '';
   // Put visible text + alt attributes first so long aria-label/title filler cannot truncate away destructive text!
   const labelParts = btn ? [
     btn.innerText,
     btn.textContent,
-    btn.getAttribute('alt'),
+    getAttr(btn, 'alt'),
     childAlts,
     labelledBy,
-    btn.getAttribute('aria-label'),
-    btn.getAttribute('title'),
-    btn.getAttribute('value'),
-    btn.getAttribute('placeholder'),
-    btn.getAttribute('name'),
+    getAttr(btn, 'aria-label'),
+    getAttr(btn, 'title'),
+    getAttr(btn, 'value'),
+    getAttr(btn, 'placeholder'),
+    getAttr(btn, 'name'),
     webmcpDesc,
-    defaultSubmitter ? (defaultSubmitter.innerText || defaultSubmitter.textContent || defaultSubmitter.getAttribute('value') || defaultSubmitter.getAttribute('aria-label')) : '',
+    defaultSubmitter ? (defaultSubmitter.innerText || defaultSubmitter.textContent || getAttr(defaultSubmitter, 'value') || getAttr(defaultSubmitter, 'aria-label')) : '',
   ].filter(Boolean).map(s => String(s).replace(/\s+/g, ' ').trim()).filter(Boolean) : [];
   const labelJoined = Array.from(new Set(labelParts)).join(' ');
-  const rawFormAction = form ? (typeof form.getAttribute('action') === 'string' ? form.getAttribute('action') : (typeof form.action === 'string' ? form.action : '')) : '';
-  const rawFormActionOverride = (btn && btn.getAttribute ? (btn.getAttribute('formaction') || '') : '')
-    || (defaultSubmitter && defaultSubmitter.getAttribute ? (defaultSubmitter.getAttribute('formaction') || '') : '');
-  const rawHref = btn && btn.getAttribute ? String(btn.getAttribute('href') || '') : '';
+  const rawFormAction = form ? (typeof getAttr(form, 'action') === 'string' ? getAttr(form, 'action') : (typeof form.action === 'string' ? form.action : '')) : '';
+  const rawFormActionOverride = (btn ? (getAttr(btn, 'formaction') || '') : '')
+    || (defaultSubmitter ? (getAttr(defaultSubmitter, 'formaction') || '') : '');
+  const rawHref = btn ? String(getAttr(btn, 'href') || '') : '';
   return JSON.stringify({{
     origin: location.origin || location.href,
     tag,
@@ -1900,5 +1964,30 @@ mod tests {
             ),
             ActionCheck::Gate(_)
         ));
+    }
+
+    #[test]
+    fn host_grant_digest_matches_cross_language_vector() {
+        let fp = TargetFingerprint {
+            origin: "https://x.com".into(),
+            tag: "button".into(),
+            role: "button".into(),
+            label: "Publish".into(),
+            input_type: "submit".into(),
+            form_action: "https://x.com/posts".into(),
+            form_action_override: "https://x.com/publish".into(),
+            href: "".into(),
+            is_submit: true,
+            in_form: true,
+            is_content_editable: false,
+            autocomplete: "one-time-code".into(),
+            webmcp_toolname: "publish_post".into(),
+            truncated: false,
+        };
+        let digest = compute_host_grant_digest(RiskCategory::RiskControl, "42", &fp, "");
+        assert_eq!(
+            digest,
+            "de9b98eb0d47668bcceb98e26a8d38ea5e52c3b85b3d1fbdb7885cfb9095a3a3"
+        );
     }
 }

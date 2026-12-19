@@ -14,7 +14,8 @@
 .env.*
 node_modules/
 
-# Internal research notes (kept local, excluded from repo)
+# Internal research notes & local roadmap (kept local, excluded from repo)
 /docs/research/
+/docs/ROADMAP.md
 # Watchtower secret guards
 *.keystore

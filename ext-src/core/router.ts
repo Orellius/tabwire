@@ -19,7 +19,7 @@ import {
 } from "./browser-api";
 import { injectedIndicatorUpdater } from "./indicator";
 import { AgentTabManager } from "./agent-tabs";
-import { RISK_POLICY } from "./risk-policy";
+import { RISK_POLICY, isPaymentOrSecurityUrl } from "./risk-policy";
 import {
   injectedAct,
   injectedExtractSecret,
@@ -37,12 +37,15 @@ import {
   classifyEvalRisk,
   classifyUploadRisk,
   computeActionDigest,
+  computeHostGrantDigest,
   extractOrigin,
   fingerprintsMatch,
   isAllowedNavigationUrl,
+  isExtensionHostGrantEligible,
   isProtectedBrowserUrl,
   isValidExtensionPageSender,
   parseHardLockPolicy,
+  parseHostGrantProof,
   type TargetFingerprint,
 } from "./approval";
 import { LazyCdpManager } from "../chromium/cdp-lazy";
@@ -648,8 +651,11 @@ export function startTabwireRouter(): void {
 
       // Mandatory Hard Lock chokepoint (runs inspection in ISOLATED world immune to page overrides)
       const hlPolicy = parseHardLockPolicy(args.hardLock);
+      const hostGrant = parseHostGrantProof(args.hostGrant);
       let hardLockPrompted = false;
       let sessionApproved = false;
+      let hostGrantApproved = false;
+      let inspectedFpBefore: TargetFingerprint | null = null;
       if (
         action === "click" ||
         action === "dblclick" ||
@@ -659,6 +665,7 @@ export function startTabwireRouter(): void {
         action === "fill"
       ) {
         const fpBefore = await inspectInIsolatedWorld();
+        inspectedFpBefore = fpBefore;
         const urlForPolicy = tabUrl || fpBefore.origin || "";
         const decision = classifyActionRisk(action, value, webmcpTool, fpBefore, urlForPolicy, hlPolicy);
         if (decision) {
@@ -666,31 +673,65 @@ export function startTabwireRouter(): void {
           if (hardLock.hasSessionGrant(decisionOrigin, decision)) {
             sessionApproved = true;
           } else {
-            const digest = await computeActionDigest({
-              category: decision.category,
-              tabId,
-              fp: fpBefore,
-              payload: value ?? webmcpTool ?? "",
-            });
-            hardLockPrompted = true;
-            await updateIndicator(tabId, "cdp", "Awaiting human approval…", hlPolicy.timeoutMs);
-            const nonce = await hardLock.requestApproval({
-              tabId,
-              origin: decisionOrigin,
-              decision,
-              digest,
-              timeoutMs: hlPolicy.timeoutMs,
-            });
-            // Anti-TOCTOU re-inspection in ISOLATED world immediately prior to execution
-            const fpAfter = await inspectInIsolatedWorld();
-            if (!fingerprintsMatch(fpBefore, fpAfter)) {
-              hardLock.consumeNonce(nonce, "");
-              throw new Error(
-                "LOCK_TOCTOU_MISMATCH: target element changed between approval and execution"
-              );
+            let verifiedHostGrant = false;
+            if (
+              hostGrant &&
+              isExtensionHostGrantEligible(action, fpBefore, urlForPolicy, decision) &&
+              hostGrant.category === decision.category &&
+              extractOrigin(decisionOrigin) === hostGrant.origin
+            ) {
+              const expectedHostDigest = await computeHostGrantDigest({
+                category: decision.category,
+                tabId,
+                fp: fpBefore,
+                payload: value ?? webmcpTool ?? "",
+              });
+              if (expectedHostDigest === hostGrant.actionDigest) {
+                verifiedHostGrant = true;
+                hostGrantApproved = true;
+              }
             }
-            if (!hardLock.consumeNonce(nonce, digest)) {
-              throw new Error("LOCK_NONCE_INVALID: single-use approval nonce rejected or expired");
+            if (!verifiedHostGrant) {
+              const digest = await computeActionDigest({
+                category: decision.category,
+                tabId,
+                fp: fpBefore,
+                payload: value ?? webmcpTool ?? "",
+              });
+              hardLockPrompted = true;
+              await updateIndicator(tabId, "cdp", "Awaiting human approval…", hlPolicy.timeoutMs);
+              const nonce = await hardLock.requestApproval({
+                tabId,
+                origin: decisionOrigin,
+                decision,
+                digest,
+                timeoutMs: hlPolicy.timeoutMs,
+              });
+              // Anti-TOCTOU URL/origin + DOM re-inspection in ISOLATED world immediately prior to execution
+              const latestTab = await api.tabs.get(tabId);
+              const latestUrl = latestTab.url || "";
+              const beforeOrigin = extractOrigin(tabUrl || decisionOrigin);
+              if (
+                !latestUrl ||
+                isProtectedBrowserUrl(latestUrl) ||
+                !beforeOrigin ||
+                beforeOrigin !== extractOrigin(latestUrl)
+              ) {
+                hardLock.consumeNonce(nonce, "");
+                throw new Error(
+                  "LOCK_TOCTOU_MISMATCH: tab origin changed during approval"
+                );
+              }
+              const fpAfter = await inspectInIsolatedWorld();
+              if (!fingerprintsMatch(fpBefore, fpAfter)) {
+                hardLock.consumeNonce(nonce, "");
+                throw new Error(
+                  "LOCK_TOCTOU_MISMATCH: target element changed between approval and execution"
+                );
+              }
+              if (!hardLock.consumeNonce(nonce, digest)) {
+                throw new Error("LOCK_NONCE_INVALID: single-use approval nonce rejected or expired");
+              }
             }
           }
         }
@@ -718,11 +759,45 @@ export function startTabwireRouter(): void {
             return {
               ...loc,
               ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
-              ...(sessionApproved ? { sessionApproved: true } : {}),
+              ...(sessionApproved || hostGrantApproved ? { sessionApproved: true } : {}),
+              ...(hostGrantApproved ? { hostGrantApproved: true } : {}),
             };
           }
           x = loc.x;
           y = loc.y;
+        }
+        const verifyPointBeforePress =
+          (hardLockPrompted || hostGrantApproved) &&
+          inspectedFpBefore &&
+          action !== "hover" &&
+          x !== undefined &&
+          y !== undefined
+            ? async (): Promise<void> => {
+                const latestTab = await api.tabs.get(tabId);
+                const latestUrl = latestTab.url || "";
+                const beforeOrigin = extractOrigin(tabUrl || inspectedFpBefore.origin || "");
+                if (
+                  !latestUrl ||
+                  isProtectedBrowserUrl(latestUrl) ||
+                  (hostGrantApproved && isPaymentOrSecurityUrl(latestUrl)) ||
+                  !beforeOrigin ||
+                  beforeOrigin !== extractOrigin(latestUrl)
+                ) {
+                  throw new Error("LOCK_TOCTOU_MISMATCH: URL changed before trusted click dispatch");
+                }
+                const hitFp = await execInTab<TargetFingerprint>(
+                  tabId,
+                  injectedInspectTarget,
+                  [{ action, coordinate: [x, y], webmcpTool }],
+                  "ISOLATED"
+                );
+                if (!fingerprintsMatch(inspectedFpBefore, hitFp)) {
+                  throw new Error("LOCK_TOCTOU_MISMATCH: overlay intercepted trusted click coordinates");
+                }
+              }
+            : undefined;
+        if (verifyPointBeforePress) {
+          await verifyPointBeforePress();
         }
         const detail = await cdp.dispatchTrustedInput(tabId, action, {
           x,
@@ -732,6 +807,7 @@ export function startTabwireRouter(): void {
           direction: typeof args.direction === "string" ? args.direction : undefined,
           amount: typeof args.amount === "number" ? args.amount : undefined,
           natural,
+          beforePress: verifyPointBeforePress,
         });
         return {
           ok: true,
@@ -740,11 +816,30 @@ export function startTabwireRouter(): void {
           detail,
           tabId,
           ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
-          ...(sessionApproved ? { sessionApproved: true } : {}),
+          ...(sessionApproved || hostGrantApproved ? { sessionApproved: true } : {}),
+          ...(hostGrantApproved ? { hostGrantApproved: true } : {}),
         };
       }
 
       // Tier 0 (WebMCP) / Tier 1 (Zero-Infobar DOM scripting, including Gecko natural motion)
+      if ((hardLockPrompted || hostGrantApproved) && inspectedFpBefore) {
+        const latestTab = await api.tabs.get(tabId);
+        const latestUrl = latestTab.url || "";
+        const beforeOrigin = extractOrigin(tabUrl || inspectedFpBefore.origin || "");
+        if (
+          !latestUrl ||
+          isProtectedBrowserUrl(latestUrl) ||
+          (hostGrantApproved && isPaymentOrSecurityUrl(latestUrl)) ||
+          !beforeOrigin ||
+          beforeOrigin !== extractOrigin(latestUrl)
+        ) {
+          throw new Error("LOCK_TOCTOU_MISMATCH: URL changed before action dispatch");
+        }
+        const fpAfter = await inspectInIsolatedWorld();
+        if (!fingerprintsMatch(inspectedFpBefore, fpAfter)) {
+          throw new Error("LOCK_TOCTOU_MISMATCH: target element changed before action dispatch");
+        }
+      }
       await updateIndicator(tabId, "active", `${natural ? "Natural " : ""}${action}…`);
       const res = await execInTab(tabId, injectedAct, [
         {
@@ -766,7 +861,8 @@ export function startTabwireRouter(): void {
         ...res,
         tabId,
         ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
-        ...(sessionApproved ? { sessionApproved: true } : {}),
+        ...(sessionApproved || hostGrantApproved ? { sessionApproved: true } : {}),
+        ...(hostGrantApproved ? { hostGrantApproved: true } : {}),
       };
     }
 
@@ -784,60 +880,117 @@ export function startTabwireRouter(): void {
         : undefined;
 
       const hlPolicy = parseHardLockPolicy(args.hardLock);
+      const hostGrant = parseHostGrantProof(args.hostGrant);
       const uploadNames = files.length > 0 ? files : (filePayloads || []).map((f) => f.name);
+      const uploadBasenames = uploadNames.map((f) => f.split(/[\\/]/).pop() || f);
       const uploadDecision = classifyUploadRisk(tabUrl, uploadNames, hlPolicy);
       let hardLockPrompted = false;
       let sessionApproved = false;
+      let hostGrantApproved = false;
+      let inspectedUploadFp: TargetFingerprint | null = null;
       if (uploadDecision) {
         if (hardLock.hasSessionGrant(tabUrl, uploadDecision)) {
           sessionApproved = true;
         } else {
-          const uploadFp: TargetFingerprint = {
-            origin: tabUrl,
-            tag: "input",
-            role: "file-input",
-            label: target,
-            inputType: "file",
-            formAction: "",
-            href: "",
-            isSubmit: false,
-            inForm: false,
-          };
-          const digest = await computeActionDigest({
-            category: uploadDecision.category,
+          const uploadFp = await execInTab<TargetFingerprint>(
             tabId,
-            fp: uploadFp,
-            payload: uploadNames.join("|"),
-          });
-          hardLockPrompted = true;
-          await updateIndicator(tabId, "cdp", "Awaiting upload approval…", hlPolicy.timeoutMs);
-          const nonce = await hardLock.requestApproval({
-            tabId,
-            origin: tabUrl,
-            decision: uploadDecision,
-            digest,
-            timeoutMs: hlPolicy.timeoutMs,
-          });
-          // Anti-TOCTOU full-origin & protected-URL re-check after upload approval (fail closed)
-          const latestTab = await api.tabs.get(tabId);
-          const latestUrl = latestTab.url || "";
-          const beforeOrigin = extractOrigin(tabUrl);
-          const afterOrigin = extractOrigin(latestUrl);
+            injectedInspectTarget,
+            [{ action: "upload", target }],
+            "ISOLATED"
+          );
+          inspectedUploadFp = uploadFp;
+          let verifiedHostGrant = false;
           if (
-            !latestUrl ||
-            isProtectedBrowserUrl(latestUrl) ||
-            !beforeOrigin ||
-            beforeOrigin !== afterOrigin
+            hostGrant &&
+            isExtensionHostGrantEligible("upload", uploadFp, tabUrl, uploadDecision) &&
+            hostGrant.category === uploadDecision.category &&
+            extractOrigin(tabUrl) === hostGrant.origin
           ) {
-            hardLock.consumeNonce(nonce, "");
-            throw new Error("LOCK_TOCTOU_MISMATCH: tab origin changed during upload approval");
+            const expectedHostDigest = await computeHostGrantDigest({
+              category: uploadDecision.category,
+              tabId,
+              fp: uploadFp,
+              payload: uploadBasenames.join("|"),
+            });
+            if (expectedHostDigest === hostGrant.actionDigest) {
+              const latestTab = await api.tabs.get(tabId);
+              const latestUrl = latestTab.url || "";
+              const beforeOrigin = extractOrigin(tabUrl);
+              const afterOrigin = extractOrigin(latestUrl);
+              if (
+                !latestUrl ||
+                isProtectedBrowserUrl(latestUrl) ||
+                isPaymentOrSecurityUrl(latestUrl) ||
+                !beforeOrigin ||
+                beforeOrigin !== afterOrigin
+              ) {
+                throw new Error("LOCK_TOCTOU_MISMATCH: tab origin changed before upload");
+              }
+              verifiedHostGrant = true;
+              hostGrantApproved = true;
+            }
           }
-          if (!hardLock.consumeNonce(nonce, digest)) {
-            throw new Error("LOCK_NONCE_INVALID: single-use upload approval nonce rejected");
+          if (!verifiedHostGrant) {
+            const digest = await computeActionDigest({
+              category: uploadDecision.category,
+              tabId,
+              fp: uploadFp,
+              payload: uploadNames.join("|"),
+            });
+            hardLockPrompted = true;
+            await updateIndicator(tabId, "cdp", "Awaiting upload approval…", hlPolicy.timeoutMs);
+            const nonce = await hardLock.requestApproval({
+              tabId,
+              origin: tabUrl,
+              decision: uploadDecision,
+              digest,
+              timeoutMs: hlPolicy.timeoutMs,
+            });
+            // Anti-TOCTOU full-origin & protected-URL re-check after upload approval (fail closed)
+            const latestTab = await api.tabs.get(tabId);
+            const latestUrl = latestTab.url || "";
+            const beforeOrigin = extractOrigin(tabUrl);
+            const afterOrigin = extractOrigin(latestUrl);
+            if (
+              !latestUrl ||
+              isProtectedBrowserUrl(latestUrl) ||
+              !beforeOrigin ||
+              beforeOrigin !== afterOrigin
+            ) {
+              hardLock.consumeNonce(nonce, "");
+              throw new Error("LOCK_TOCTOU_MISMATCH: tab origin changed during upload approval");
+            }
+            if (!hardLock.consumeNonce(nonce, digest)) {
+              throw new Error("LOCK_NONCE_INVALID: single-use upload approval nonce rejected");
+            }
           }
         }
       }
       const marker = `tw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      if ((hardLockPrompted || hostGrantApproved) && inspectedUploadFp) {
+        const latestTab = await api.tabs.get(tabId);
+        const latestUrl = latestTab.url || "";
+        const beforeOrigin = extractOrigin(tabUrl);
+        if (
+          !latestUrl ||
+          isProtectedBrowserUrl(latestUrl) ||
+          (hostGrantApproved && isPaymentOrSecurityUrl(latestUrl)) ||
+          !beforeOrigin ||
+          beforeOrigin !== extractOrigin(latestUrl)
+        ) {
+          throw new Error("LOCK_TOCTOU_MISMATCH: tab origin changed before upload dispatch");
+        }
+        const afterUploadFp = await execInTab<TargetFingerprint>(
+          tabId,
+          injectedInspectTarget,
+          [{ action: "upload", target }],
+          "ISOLATED"
+        );
+        if (!fingerprintsMatch(inspectedUploadFp, afterUploadFp)) {
+          throw new Error("LOCK_TOCTOU_MISMATCH: file input changed before upload dispatch");
+        }
+      }
 
       // On Chromium with local paths -> Tier 2 lazy CDP DOM.setFileInputFiles (auto-detaches immediately!)
       if (cdp.available && files.length > 0 && (!filePayloads || filePayloads.length === 0)) {
@@ -863,7 +1016,8 @@ export function startTabwireRouter(): void {
           count: files.length,
           tabId,
           ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
-          ...(sessionApproved ? { sessionApproved: true } : {}),
+          ...(sessionApproved || hostGrantApproved ? { sessionApproved: true } : {}),
+          ...(hostGrantApproved ? { hostGrantApproved: true } : {}),
         };
       }
 
@@ -885,7 +1039,8 @@ export function startTabwireRouter(): void {
         count: prep.count ?? filePayloads.length,
         tabId,
         ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
-        ...(sessionApproved ? { sessionApproved: true } : {}),
+        ...(sessionApproved || hostGrantApproved ? { sessionApproved: true } : {}),
+        ...(hostGrantApproved ? { hostGrantApproved: true } : {}),
       };
     }
 
@@ -1015,6 +1170,37 @@ export function startTabwireRouter(): void {
         tabId,
         ...(hardLockPrompted ? { hardLockPrompted: true } : {}),
       };
+    }
+
+    if (tool === "page.inspect") {
+      const tabUrl = tab.url || "";
+      if (tabUrl && tabUrl !== "about:blank" && isProtectedBrowserUrl(tabUrl)) {
+        throw new Error(`LOCK_PROTECTED_ORIGIN: inspect blocked on ${tabUrl}`);
+      }
+      const action = typeof args.action === "string" ? args.action : "click";
+      const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
+      const coord =
+        !target &&
+        Array.isArray(args.coordinate) &&
+        args.coordinate.length === 2 &&
+        Number.isFinite(Number(args.coordinate[0])) &&
+        Number.isFinite(Number(args.coordinate[1]))
+          ? ([Number(args.coordinate[0]), Number(args.coordinate[1])] as [number, number])
+          : undefined;
+      const webmcpTool = typeof args.webmcpTool === "string" ? args.webmcpTool : undefined;
+      const expectedGen =
+        typeof args.expectedGen === "number" &&
+        Number.isInteger(args.expectedGen) &&
+        args.expectedGen > 0
+          ? args.expectedGen
+          : undefined;
+      const fp = await execInTab<TargetFingerprint>(
+        tabId,
+        injectedInspectTarget,
+        [{ action, target, coordinate: coord, webmcpTool, expectedGen }],
+        "ISOLATED"
+      );
+      return { ok: true, tabId, url: tabUrl, fp };
     }
 
     if (tool === "page.text") {
