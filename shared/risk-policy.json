@@ -42,7 +42,8 @@
     "2fa",
     "otp",
     "mfa",
-    "totp"
+    "totp",
+    "oauth2"
   ],
   "actionOnlyHitlWords": [
     "release",
@@ -169,6 +170,7 @@
     "2fa",
     "mfa",
     "totp",
+    "oauth2",
     "security",
     "apikey",
     "apikeys"

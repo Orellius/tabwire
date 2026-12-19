@@ -9,9 +9,10 @@ use crate::diff::{format_diff_snap, format_full_snap, SnapCache, SnapPayload};
 use crate::grant::{now_unix_secs, GrantStore, GrantVerifier};
 use crate::guard::{
     cdp_inspect_target_js, classify_action_with_grant, classify_blind_store, classify_eval,
-    classify_upload_with_grant_fp, compute_action_digest, fingerprints_match,
-    is_allowed_navigation_url, is_payment_or_security_url, is_protected_browser_url,
-    request_native_os_approval, write_audit_entry, ActionCheck, RiskCategory, TargetFingerprint,
+    classify_upload_with_grant_fp, compute_action_digest, compute_host_grant_digest,
+    fingerprints_match, is_allowed_navigation_url, is_payment_or_security_url,
+    is_protected_browser_url, request_native_os_approval, write_audit_entry, ActionCheck,
+    RiskCategory, TargetFingerprint,
 };
 use crate::hub::{BrowserEndpoint, BrowserPool};
 use crate::img::{compress_to_jpeg, diff_image_bytes_against_file, DEFAULT_DIFF_THRESHOLD};
@@ -972,6 +973,12 @@ impl BrowserEngine {
             }
             Backend::Hub(ep) => {
                 let tid = self.resolve_hub_tab(&ep, args)?;
+                let coord = parse_finite_coordinate(args)?;
+                let wm_tool = args.get("webmcpTool").and_then(|v| v.as_str());
+                let expected_gen = args
+                    .get("expectedGen")
+                    .and_then(|v| v.as_u64())
+                    .filter(|&n| n > 0);
                 let mut payload = json!({
                     "tabId": tid,
                     "action": action,
@@ -981,9 +988,12 @@ impl BrowserEngine {
                 });
                 if let Some(t) = target {
                     payload["target"] = json!(t);
-                } else if let Some(c) = args.get("coordinate") {
+                } else if let Some((x, y)) = coord {
                     // Never send both target and coordinate simultaneously (eliminates inspect/execute split-brain)
-                    payload["coordinate"] = c.clone();
+                    payload["coordinate"] = json!([x, y]);
+                }
+                if let Some(eg) = expected_gen {
+                    payload["expectedGen"] = json!(eg);
                 }
                 if let Some(v) = value {
                     payload["value"] = json!(v);
@@ -1000,7 +1010,118 @@ impl BrowserEngine {
                 if let Some(wa) = args.get("webmcpArgs") {
                     payload["webmcpArgs"] = wa.clone();
                 }
-                let (_, res) = self.pool.call(Some(&ep.id), "page.act", payload)?;
+                // Never forward any caller-supplied hostGrant from args; only attach a host-verified
+                // digest-bound proof after inspecting the live target in the extension's ISOLATED world.
+                let mut pending_grant_audit: Option<(String, String, String)> = None;
+                if allow_grants && matches!(action, "click" | "dblclick") {
+                    if let Ok(grant_store) = GrantStore::load_default() {
+                        if grant_store.active_summary(now_unix_secs()).active_count > 0 {
+                            let mut inspect_payload = json!({
+                                "tabId": tid,
+                                "action": action,
+                            });
+                            if let Some(t) = target {
+                                inspect_payload["target"] = json!(t);
+                            } else if let Some((x, y)) = coord {
+                                inspect_payload["coordinate"] = json!([x, y]);
+                            }
+                            if let Some(wt) = args.get("webmcpTool") {
+                                inspect_payload["webmcpTool"] = wt.clone();
+                            }
+                            if let Some(eg) = expected_gen {
+                                inspect_payload["expectedGen"] = json!(eg);
+                            }
+                            match self
+                                .pool
+                                .call(Some(&ep.id), "page.inspect", inspect_payload)
+                            {
+                                Ok((_, inspect_res)) => {
+                                    let (fp_before, inspect_url) =
+                                        parse_hub_inspect_result(&inspect_res)?;
+                                    if inspect_url.is_empty()
+                                        || is_protected_browser_url(&inspect_url)
+                                        || self.policy.check_url(&inspect_url, true).is_err()
+                                        || extract_origin(&cur_url).is_none()
+                                        || extract_origin(&cur_url) != extract_origin(&inspect_url)
+                                    {
+                                        return Err(
+                                            "LOCK_TOCTOU_MISMATCH: tab URL changed before grant verification"
+                                                .to_string(),
+                                        );
+                                    }
+                                    if let ActionCheck::Granted(auth) = classify_action_with_grant(
+                                        action,
+                                        value,
+                                        wm_tool,
+                                        &fp_before,
+                                        &inspect_url,
+                                        &self.policy.hard_lock,
+                                        Some(&grant_store),
+                                    ) {
+                                        let digest = compute_host_grant_digest(
+                                            auth.category,
+                                            &tid.to_string(),
+                                            &fp_before,
+                                            value.or(wm_tool).unwrap_or(""),
+                                        );
+                                        payload["hostGrant"] = json!({
+                                            "actionDigest": digest,
+                                            "category": auth.category,
+                                            "origin": auth.origin,
+                                        });
+                                        pending_grant_audit = Some((
+                                            inspect_url,
+                                            format!(
+                                                "{} remaining={}",
+                                                auth.actions.join(","),
+                                                auth.remaining
+                                            ),
+                                            digest,
+                                        ));
+                                    }
+                                }
+                                Err(err) if err.contains("Unknown Tabwire extension tool") => {
+                                    // Older extension build without page.inspect: proceed without hostGrant
+                                    // so extension-side Hard Lock continues to prompt normally.
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                    }
+                }
+                let call_res = self.pool.call(Some(&ep.id), "page.act", payload);
+                let (_, res) = match call_res {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        if let Some((url, summary, digest)) = pending_grant_audit {
+                            write_audit_entry(
+                                "grant_fallback",
+                                &ep.browser,
+                                "SCOPED GRANT",
+                                &url,
+                                &summary,
+                                &digest,
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
+                if let Some((url, summary, digest)) = pending_grant_audit {
+                    let outcome =
+                        if res.get("hostGrantApproved").and_then(|v| v.as_bool()) == Some(true) {
+                            "grant_allowed"
+                        } else {
+                            "grant_fallback"
+                        };
+                    write_audit_entry(
+                        outcome,
+                        &ep.browser,
+                        "SCOPED GRANT",
+                        &url,
+                        &summary,
+                        &digest,
+                    );
+                }
                 if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
                     let code = res.get("code").and_then(|v| v.as_str()).unwrap_or("");
                     let err = res
@@ -1045,24 +1166,7 @@ impl BrowserEngine {
         allow_grants: bool,
     ) -> Result<String, String> {
         let tid = str_tab_id(args).or_else(|| self.get_last_cdp_tab());
-        let coord: Option<(f64, f64)> = match args.get("coordinate") {
-            None | Some(Value::Null) => None,
-            Some(v) => {
-                let arr = v
-                    .as_array()
-                    .filter(|a| a.len() == 2)
-                    .ok_or("INVALID_COORDINATE: coordinate must be a [x, y] number array")?;
-                let x = arr[0]
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or("INVALID_COORDINATE: x must be a finite number")?;
-                let y = arr[1]
-                    .as_f64()
-                    .filter(|n| n.is_finite())
-                    .ok_or("INVALID_COORDINATE: y must be a finite number")?;
-                Some((x, y))
-            }
-        };
+        let coord = parse_finite_coordinate(args)?;
         let wm_tool = args.get("webmcpTool").and_then(|v| v.as_str());
         let mut approved_ctx: Option<(TargetFingerprint, String, bool)> = None;
 
@@ -1809,7 +1913,7 @@ impl BrowserEngine {
             Backend::CdpDirect => {
                 let tid = str_tab_id(args).or_else(|| self.get_last_cdp_tab());
                 let upload_fp = self
-                    .cdp_inspect_target(tid.as_deref(), "click", Some(target), None, None)
+                    .cdp_inspect_target(tid.as_deref(), "upload", Some(target), None, None)
                     .ok();
                 let upload_fp_before = upload_fp.clone();
                 let grant_store = if upload_fp.is_some() {
@@ -1905,7 +2009,7 @@ impl BrowserEngine {
                         Some(before_fp) => {
                             let after_fp = self.cdp_inspect_target(
                                 tid.as_deref(),
-                                "click",
+                                "upload",
                                 Some(target),
                                 None,
                                 None,
@@ -1990,7 +2094,97 @@ impl BrowserEngine {
                     }
                     payload["filePayloads"] = json!(payloads);
                 }
-                let (_, res) = self.pool.call(Some(&ep.id), "page.upload", payload)?;
+                let mut pending_upload_audit: Option<(String, String, String)> = None;
+                if let Ok(grant_store) = GrantStore::load_default() {
+                    if grant_store.active_summary(now_unix_secs()).active_count > 0 {
+                        let inspect_payload = json!({
+                            "tabId": tid,
+                            "action": "upload",
+                            "target": target,
+                        });
+                        match self
+                            .pool
+                            .call(Some(&ep.id), "page.inspect", inspect_payload)
+                        {
+                            Ok((_, inspect_res)) => {
+                                let (upload_fp, inspect_url) =
+                                    parse_hub_inspect_result(&inspect_res)?;
+                                if inspect_url.is_empty()
+                                    || is_protected_browser_url(&inspect_url)
+                                    || self.policy.check_url(&inspect_url, true).is_err()
+                                    || extract_origin(&cur_url).is_none()
+                                    || extract_origin(&cur_url) != extract_origin(&inspect_url)
+                                {
+                                    return Err(
+                                        "LOCK_TOCTOU_MISMATCH: tab URL changed before upload grant verification"
+                                            .to_string(),
+                                    );
+                                }
+                                if let ActionCheck::Granted(auth) = classify_upload_with_grant_fp(
+                                    &inspect_url,
+                                    &files,
+                                    Some(&upload_fp),
+                                    &self.policy.hard_lock,
+                                    Some(&grant_store),
+                                ) {
+                                    let basenames: Vec<&str> =
+                                        files.iter().map(|p| upload_basename(p)).collect();
+                                    let digest = compute_host_grant_digest(
+                                        RiskCategory::Upload,
+                                        &tid.to_string(),
+                                        &upload_fp,
+                                        &basenames.join("|"),
+                                    );
+                                    payload["hostGrant"] = json!({
+                                        "actionDigest": digest,
+                                        "category": RiskCategory::Upload,
+                                        "origin": auth.origin,
+                                    });
+                                    pending_upload_audit = Some((
+                                        inspect_url,
+                                        format!("upload remaining={}", auth.remaining),
+                                        digest,
+                                    ));
+                                }
+                            }
+                            Err(err) if err.contains("Unknown Tabwire extension tool") => {}
+                            Err(err) => return Err(err),
+                        }
+                    }
+                }
+                let call_res = self.pool.call(Some(&ep.id), "page.upload", payload);
+                let (_, res) = match call_res {
+                    Ok(ok) => ok,
+                    Err(err) => {
+                        if let Some((url, summary, digest)) = pending_upload_audit {
+                            write_audit_entry(
+                                "grant_fallback",
+                                &ep.browser,
+                                "SCOPED GRANT UPLOAD",
+                                &url,
+                                &summary,
+                                &digest,
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
+                if let Some((url, summary, digest)) = pending_upload_audit {
+                    let outcome =
+                        if res.get("hostGrantApproved").and_then(|v| v.as_bool()) == Some(true) {
+                            "grant_allowed"
+                        } else {
+                            "grant_fallback"
+                        };
+                    write_audit_entry(
+                        outcome,
+                        &ep.browser,
+                        "SCOPED GRANT UPLOAD",
+                        &url,
+                        &summary,
+                        &digest,
+                    );
+                }
                 let method = res
                     .get("method")
                     .and_then(|v| v.as_str())
@@ -3008,6 +3202,52 @@ fn neutralize_page_fence(text: &str) -> String {
     out
 }
 
+fn parse_finite_coordinate(args: &Value) -> Result<Option<(f64, f64)>, String> {
+    match args.get("coordinate") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let arr = v
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or("INVALID_COORDINATE: coordinate must be a [x, y] number array")?;
+            let x = arr[0]
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or("INVALID_COORDINATE: x must be a finite number")?;
+            let y = arr[1]
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or("INVALID_COORDINATE: y must be a finite number")?;
+            Ok(Some((x, y)))
+        }
+    }
+}
+
+fn upload_basename(path: &str) -> &str {
+    // Match TS `f.split(/[\\/]/).pop() || f` identically across platforms (including POSIX filenames containing `\`).
+    match path.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
+fn parse_hub_inspect_result(res: &Value) -> Result<(TargetFingerprint, String), String> {
+    if res.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("LOCK_INSPECT_FAILED: page.inspect returned non-ok response".to_string());
+    }
+    let fp_val = res
+        .get("fp")
+        .ok_or("LOCK_INSPECT_FAILED: page.inspect response missing fingerprint")?;
+    let fp: TargetFingerprint = serde_json::from_value(fp_val.clone())
+        .map_err(|e| format!("LOCK_INSPECT_FAILED: invalid target fingerprint: {e}"))?;
+    let url = res
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok((fp, url))
+}
+
 fn read_upload_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     use std::ffi::CString;
     use std::io::Read;
@@ -3116,5 +3356,46 @@ mod tests {
         assert!(!body.contains("</TABWIRE_PAGE_CONTENT>"));
         assert!(!body.contains("<Tabwire_Page_Content"));
         assert!(body.contains("&lt;/TABWIRE_PAGE_CONTENT>"));
+    }
+
+    #[test]
+    fn hub_grant_helpers_fail_closed_on_malformed_inputs() {
+        assert_eq!(parse_finite_coordinate(&json!({})).unwrap(), None);
+        assert_eq!(
+            parse_finite_coordinate(&json!({ "coordinate": [12.5, 34.0] })).unwrap(),
+            Some((12.5, 34.0))
+        );
+        assert!(parse_finite_coordinate(&json!({ "coordinate": [12.5] })).is_err());
+        assert!(parse_finite_coordinate(&json!({ "coordinate": "12,34" })).is_err());
+
+        assert!(parse_hub_inspect_result(&json!({ "ok": false, "fp": {} })).is_err());
+        assert!(parse_hub_inspect_result(&json!({ "ok": true })).is_err());
+        assert!(
+            parse_hub_inspect_result(&json!({ "ok": true, "fp": { "isSubmit": "yes" } })).is_err()
+        );
+        let (fp, url) = parse_hub_inspect_result(&json!({
+            "ok": true,
+            "url": "https://x.com/compose",
+            "fp": {
+                "origin": "https://x.com",
+                "tag": "button",
+                "role": "button",
+                "label": "Publish",
+                "isSubmit": true,
+                "inForm": true,
+                "formActionOverride": "https://x.com/publish",
+                "autocomplete": "",
+                "webmcpToolname": "",
+                "truncated": false
+            }
+        }))
+        .unwrap();
+        assert_eq!(url, "https://x.com/compose");
+        assert_eq!(fp.form_action_override, "https://x.com/publish");
+        assert!(fp.is_submit);
+        assert_eq!(upload_basename("/tmp/foo/bar.png"), "bar.png");
+        assert_eq!(upload_basename(r"/tmp/dir\evil.png"), "evil.png");
+        assert_eq!(upload_basename(r"C:\Users\demo\pic.png"), "pic.png");
+        assert_eq!(upload_basename("/tmp/trailing/"), "/tmp/trailing/");
     }
 }

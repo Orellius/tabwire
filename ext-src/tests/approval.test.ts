@@ -6,15 +6,18 @@ import {
   classifyEvalRisk,
   classifyUploadRisk,
   computeActionDigest,
+  computeHostGrantDigest,
   containsAlwaysHitlKeyword,
   extractOrigin,
   fingerprintsMatch,
   isAllowedNavigationUrl,
   isEvalAllowedOrigin,
+  isExtensionHostGrantEligible,
   isPaymentOrSecurityUrl,
   isProtectedBrowserUrl,
   isValidExtensionPageSender,
   parseHardLockPolicy,
+  parseHostGrantProof,
   type HardLockPolicy,
   type TargetFingerprint,
 } from "../core/approval";
@@ -686,6 +689,139 @@ describe("HardLockManager anti-forgery, anti-replay, and fail-closed guarantees"
         undefined,
         "approve.html",
         (p) => `chrome-extension://ext-123/${p}`
+      )
+    ).toBe(false);
+  });
+
+  test("Wave 7D: cross-language hostGrant digest, Hard Floor parity, and compound tokens", async () => {
+    const vectorFp: TargetFingerprint = {
+      origin: "https://x.com",
+      tag: "button",
+      role: "button",
+      label: "Publish",
+      inputType: "submit",
+      formAction: "https://x.com/posts",
+      formActionOverride: "https://x.com/publish",
+      href: "",
+      isSubmit: true,
+      inForm: true,
+      isContentEditable: false,
+      autocomplete: "one-time-code",
+      webmcpToolname: "publish_post",
+      truncated: false,
+    };
+    const digest = await computeHostGrantDigest({
+      category: "risk_control",
+      tabId: 42,
+      fp: vectorFp,
+      payload: "",
+    });
+    expect(digest).toBe("de9b98eb0d47668bcceb98e26a8d38ea5e52c3b85b3d1fbdb7885cfb9095a3a3");
+
+    // parseHostGrantProof validates strict 64-char hex digest, allowed category, and normalized origin
+    expect(parseHostGrantProof(null)).toBe(null);
+    expect(parseHostGrantProof({ actionDigest: "bad", category: "risk_control", origin: "https://x.com" })).toBe(null);
+    expect(parseHostGrantProof({ actionDigest: digest, category: "eval", origin: "https://x.com" })).toBe(null);
+    expect(parseHostGrantProof({ actionDigest: digest, category: "risk_control", origin: "https://x.com/" })).toBe(null);
+    expect(parseHostGrantProof({ actionDigest: digest, category: "risk_control", origin: "https://x.com" })).toEqual({
+      actionDigest: digest,
+      category: "risk_control",
+      origin: "https://x.com",
+    });
+
+    const policy = parseHardLockPolicy({ policyMode: "strict", gateExternalSubmits: true });
+    const cleanPub: TargetFingerprint = {
+      origin: "https://x.com",
+      tag: "button",
+      role: "button",
+      label: "Publish",
+      inputType: "submit",
+      formAction: "https://x.com/posts",
+      formActionOverride: "",
+      href: "",
+      isSubmit: true,
+      inForm: true,
+      autocomplete: "",
+      webmcpToolname: "",
+      truncated: false,
+    };
+    const cleanDec = classifyActionRisk("click", undefined, undefined, cleanPub, "https://x.com/compose", policy)!;
+    expect(isExtensionHostGrantEligible("click", cleanPub, "https://x.com/compose", cleanDec)).toBe(true);
+    expect(isExtensionHostGrantEligible("key", cleanPub, "https://x.com/compose", cleanDec)).toBe(false);
+    expect(isExtensionHostGrantEligible("click", { ...cleanPub, truncated: true }, "https://x.com/compose", cleanDec)).toBe(false);
+    expect(isExtensionHostGrantEligible("click", { ...cleanPub, autocomplete: "one-time-code" }, "https://x.com/compose", cleanDec)).toBe(false);
+    expect(isExtensionHostGrantEligible("click", { ...cleanPub, webmcpToolname: "pub" }, "https://x.com/compose", cleanDec)).toBe(false);
+    expect(isExtensionHostGrantEligible("click", { ...cleanPub, formActionOverride: "https://evil.test/steal" }, "https://x.com/compose", cleanDec)).toBe(false);
+    expect(isExtensionHostGrantEligible("click", cleanPub, "https://checkout.stripe.com/pay", cleanDec)).toBe(false);
+
+    // formActionOverride to payment/cross-origin triggers Hard Lock risk_control
+    const overrideDec = classifyActionRisk(
+      "click",
+      undefined,
+      undefined,
+      { ...cleanPub, formActionOverride: "https://checkout.stripe.com/charge" },
+      "https://x.com/compose",
+      policy
+    );
+    expect(overrideDec?.category).toBe("risk_control");
+    expect(overrideDec?.allowSessionGrant).toBe(false);
+
+    // iframe gate fires BEFORE type/fill early return
+    const iframeFp: TargetFingerprint = {
+      origin: "https://app.example.com",
+      tag: "iframe",
+      role: "",
+      label: "",
+      inputType: "",
+      formAction: "",
+      href: "",
+      isSubmit: false,
+      inForm: false,
+    };
+    expect(classifyActionRisk("type", "hello", undefined, iframeFp, "https://app.example.com", policy)?.category).toBe("risk_control");
+    expect(classifyActionRisk("fill", "hello", undefined, iframeFp, "https://app.example.com", policy)?.category).toBe("risk_control");
+
+    // NumpadEnter inside form is gated as external_submit
+    const numpadFp: TargetFingerprint = {
+      origin: "https://app.example.com",
+      tag: "input",
+      role: "textbox",
+      label: "Comment",
+      inputType: "text",
+      formAction: "https://app.example.com/comments",
+      href: "",
+      isSubmit: false,
+      inForm: true,
+    };
+    expect(classifyActionRisk("key", "NumpadEnter", undefined, numpadFp, "https://app.example.com/post", policy)?.category).toBe("external_submit");
+
+    // Compound tokens & percent-encoded sensitive URLs (matching shared/risk-policy.json tokens)
+    expect(containsAlwaysHitlKeyword("Publish Enable2FA")).toBe(true);
+    expect(containsAlwaysHitlKeyword("Publish 2FAPublish")).toBe(true);
+    expect(containsAlwaysHitlKeyword("Publish EnableOAuth2")).toBe(true);
+    expect(containsAlwaysHitlKeyword("Publish oauth2")).toBe(true);
+    expect(containsAlwaysHitlKeyword("EnableOAuth2")).toBe(true);
+    expect(containsAlwaysHitlKeyword("OAuth2Connect")).toBe(true);
+    expect(containsAlwaysHitlKeyword("OAuth2Consent")).toBe(true);
+    expect(containsAlwaysHitlKeyword("ENABLE2FA")).toBe(true);
+    expect(containsAlwaysHitlKeyword("ENABLEOAUTH2")).toBe(true);
+    expect(containsAlwaysHitlKeyword("DisableMFA")).toBe(true);
+    expect(containsAlwaysHitlKeyword("ResetTOTP")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/userCheckout")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/enableOAuth2")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/OAuth2Callback")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/%6f%61%75%74%68%32")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/ch%E2%80%8Beckout")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/ch%C2%ADeckout")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/сheckout")).toBe(true);
+    expect(isPaymentOrSecurityUrl("https://x.com/ｃｈｅｃｋｏｕｔ")).toBe(true);
+    // Invisible chars before // in formActionOverride / href cannot bypass isExtensionHostGrantEligible
+    expect(
+      isExtensionHostGrantEligible(
+        "click",
+        { ...cleanPub, formActionOverride: "\u200B//evil.test/steal" },
+        "https://x.com/compose",
+        cleanDec
       )
     ).toBe(false);
   });

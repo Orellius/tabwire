@@ -221,6 +221,7 @@ export class LazyCdpManager {
       natural?: boolean;
       direction?: string;
       amount?: number;
+      beforePress?: () => Promise<void>;
     }
   ): Promise<string> {
     const s = this.getOrCreate(tabId);
@@ -253,6 +254,9 @@ export class LazyCdpManager {
         s.cursorY = y;
 
         if (action !== "hover") {
+          if (opts.beforePress) {
+            await opts.beforePress();
+          }
           const clickCount = action === "dblclick" ? 2 : 1;
           await this.send(tabId, "Input.dispatchMouseEvent", {
             type: "mousePressed",

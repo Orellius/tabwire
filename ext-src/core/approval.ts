@@ -9,6 +9,7 @@ import {
   containsAlwaysHitlKeyword,
   containsRiskKeyword,
   isPaymentOrSecurityUrl,
+  stripInvisibleChars,
 } from "./risk-policy";
 
 export { containsAlwaysHitlKeyword, containsRiskKeyword, isPaymentOrSecurityUrl };
@@ -31,6 +32,36 @@ export interface TargetFingerprint {
   isSubmit: boolean;
   inForm: boolean;
   isContentEditable?: boolean;
+  autocomplete?: string;
+  formActionOverride?: string;
+  webmcpToolname?: string;
+  truncated?: boolean;
+}
+
+export interface HostGrantProof {
+  actionDigest: string;
+  category: RiskCategory;
+  origin: string;
+}
+
+export function isSensitiveAutocomplete(ac: string | undefined): boolean {
+  if (!ac) return false;
+  const lower = ac.toLowerCase();
+  return lower.split(/\s+/).some((tok) =>
+    tok === "current-password" ||
+    tok === "new-password" ||
+    tok === "one-time-code" ||
+    tok === "cc-name" ||
+    tok === "cc-given-name" ||
+    tok === "cc-additional-name" ||
+    tok === "cc-family-name" ||
+    tok === "cc-number" ||
+    tok === "cc-exp" ||
+    tok === "cc-exp-month" ||
+    tok === "cc-exp-year" ||
+    tok === "cc-csc" ||
+    tok === "cc-type"
+  );
 }
 
 export interface HardLockPolicy {
@@ -313,17 +344,29 @@ export function classifyActionRisk(
       raw === "" ||
       raw.split("+").some((part) => {
         const p = part.trim();
-        return p === "" || p === "enter" || p === "return" || p === "space";
+        return p === "" || p === "enter" || p === "return" || p === "numpadenter" || p === "space";
       });
     if (!isActivate) {
       return null;
     }
   } else if (action === "type" || action === "fill") {
-    // Password fields, payment/security URLs, and sensitive inputs (CVV/OTP/2FA/IBAN)
+    // Opaque/cross-origin iframes MUST be gated before any text-input early return.
+    if (fp.tag === "iframe" && policy.gateRiskControls) {
+      return {
+        category: "risk_control",
+        categoryLabel: "HIGH-RISK ACTION",
+        reason: "Typing or filling inside an opaque/cross-origin <iframe> always requires explicit human approval.",
+        summary: `${action} <iframe>`,
+        detail: `Origin: ${fp.origin}\nTag: <iframe>`,
+        allowSessionGrant: false,
+      };
+    }
+    // Password fields, sensitive autocomplete, payment/security URLs, and sensitive inputs (CVV/OTP/2FA/IBAN)
     // MUST NEVER exit early as plain text inputs!
     if (
       policy.gateRiskControls &&
       (isPasswordField ||
+        isSensitiveAutocomplete(fp.autocomplete) ||
         isPaymentOrSecurityUrl(url) ||
         containsAlwaysHitlKeyword(fp.label, false))
     ) {
@@ -369,8 +412,11 @@ export function classifyActionRisk(
     };
   }
 
-  // Password inputs and payment/billing/security URLs are ALWAYS Hard-Blocked when gateRiskControls is on.
-  if (policy.gateRiskControls && (isPasswordField || isPaymentOrSecurityUrl(url))) {
+  // Password inputs, sensitive autocomplete, and payment/billing/security URLs are ALWAYS Hard-Blocked when gateRiskControls is on.
+  if (
+    policy.gateRiskControls &&
+    (isPasswordField || isSensitiveAutocomplete(fp.autocomplete) || isPaymentOrSecurityUrl(url))
+  ) {
     const lbl = fp.label || fp.tag || "element";
     return {
       category: "risk_control",
@@ -386,8 +432,11 @@ export function classifyActionRisk(
   // with ALWAYS_HITL_WORDS (prevents false positives on /releases, /merge, /upgrade, /credit links).
   const submitsForm = fp.isSubmit || (action === "key" && fp.inForm);
   const isNavLink = fp.tag === "a" && !fp.isSubmit && fp.role.toLowerCase() !== "button";
-  const combined = submitsForm ? `${fp.label} ${fp.formAction}` : fp.label;
-  const isAlwaysHitl = containsAlwaysHitlKeyword(combined, !isNavLink);
+  const combined = submitsForm
+    ? `${fp.label} ${fp.formAction} ${fp.formActionOverride || ""}`
+    : fp.label;
+  const isAlwaysHitl =
+    containsAlwaysHitlKeyword(combined, !isNavLink) || Boolean(fp.webmcpToolname);
 
   if (policy.gateRiskControls && isAlwaysHitl) {
     const lbl = fp.label || fp.tag || "element";
@@ -479,9 +528,145 @@ export function fingerprintsMatch(before: TargetFingerprint, after: TargetFinger
     before.label === after.label &&
     before.inputType === after.inputType &&
     before.formAction === after.formAction &&
+    (before.formActionOverride || "") === (after.formActionOverride || "") &&
     before.href === after.href &&
-    before.isSubmit === after.isSubmit
+    before.isSubmit === after.isSubmit &&
+    before.inForm === after.inForm &&
+    Boolean(before.isContentEditable) === Boolean(after.isContentEditable) &&
+    (before.autocomplete || "") === (after.autocomplete || "") &&
+    (before.webmcpToolname || "") === (after.webmcpToolname || "") &&
+    Boolean(before.truncated) === Boolean(after.truncated)
   );
+}
+
+/** Parses an untrusted hostGrant envelope without throwing. */
+export function parseHostGrantProof(raw: unknown): HostGrantProof | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.actionDigest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(r.actionDigest) ||
+    typeof r.origin !== "string" ||
+    typeof r.category !== "string"
+  ) {
+    return null;
+  }
+  if (r.category !== "risk_control" && r.category !== "external_submit" && r.category !== "upload") {
+    return null;
+  }
+  const normOrigin = extractOrigin(r.origin);
+  if (!normOrigin || normOrigin !== r.origin) return null;
+  return {
+    actionDigest: r.actionDigest,
+    category: r.category,
+    origin: normOrigin,
+  };
+}
+
+function isSafeHostGrantUrl(rawUrl: string | undefined, pageOrigin: string, requireSameOrigin: boolean): boolean {
+  if (!rawUrl) return true;
+  const trimmed = stripInvisibleChars(rawUrl).trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  if (isProtectedBrowserUrl(lower) || lower.includes("\\") || lower.startsWith("//")) {
+    return false;
+  }
+  if (isPaymentOrSecurityUrl(trimmed)) return false;
+  const schemeColon = lower.indexOf(":");
+  if (schemeColon > 0 && !lower.slice(0, schemeColon).match(/[/?#]/)) {
+    if (!lower.slice(schemeColon + 1).startsWith("//")) return false;
+    const orig = extractOrigin(trimmed);
+    if (!orig) return false;
+    if (requireSameOrigin && orig !== pageOrigin) return false;
+  }
+  return true;
+}
+
+/**
+ * Independent extension-side Hard Floor gate for host-verified scoped capability grants.
+ * Returns `false` for any control/URL that must ALWAYS require an interactive approval popup.
+ */
+export function isExtensionHostGrantEligible(
+  action: string,
+  fp: TargetFingerprint | null,
+  url: string,
+  decision: GateDecision
+): boolean {
+  if (
+    decision.category === "eval" ||
+    decision.category === "webmcp" ||
+    (action !== "click" && action !== "dblclick" && action !== "upload")
+  ) {
+    return false;
+  }
+  const pageOrigin = extractOrigin(url);
+  if (!pageOrigin || isProtectedBrowserUrl(url) || isPaymentOrSecurityUrl(url)) {
+    return false;
+  }
+  if (!fp || fp.truncated) return false;
+  if (
+    fp.tag === "iframe" ||
+    (fp.inputType || "").toLowerCase() === "password" ||
+    (fp.inputType || "").toLowerCase() === "hidden" ||
+    isSensitiveAutocomplete(fp.autocomplete) ||
+    Boolean(fp.webmcpToolname)
+  ) {
+    return false;
+  }
+  if (!fp.origin || extractOrigin(fp.origin) !== pageOrigin || isPaymentOrSecurityUrl(fp.origin)) {
+    return false;
+  }
+  if (action === "upload") {
+    return (
+      isSafeHostGrantUrl(fp.formAction, pageOrigin, true) &&
+      isSafeHostGrantUrl(fp.formActionOverride, pageOrigin, true)
+    );
+  }
+  const submitsForm = fp.isSubmit || fp.inForm;
+  const isButtonLink = fp.role.toLowerCase() === "button";
+  if (!isSafeHostGrantUrl(fp.href, pageOrigin, isButtonLink || fp.isSubmit)) return false;
+  if (submitsForm) {
+    if (!isSafeHostGrantUrl(fp.formAction, pageOrigin, true)) return false;
+    if (!isSafeHostGrantUrl(fp.formActionOverride, pageOrigin, true)) return false;
+  }
+  return true;
+}
+
+/**
+ * Cross-language canonical digest matching Rust `guard::compute_host_grant_digest` byte-for-byte.
+ * Keys are emitted in strict alphabetical order under prefix `tabwire-host-grant-v1\0`.
+ */
+export async function computeHostGrantDigest(input: {
+  category: RiskCategory;
+  tabId: number | string;
+  fp: TargetFingerprint;
+  payload: string;
+}): Promise<string> {
+  const canonicalJson = JSON.stringify({
+    autocomplete: input.fp.autocomplete || "",
+    category: input.category,
+    formAction: input.fp.formAction,
+    formActionOverride: input.fp.formActionOverride || "",
+    href: input.fp.href,
+    inForm: input.fp.inForm,
+    inputType: input.fp.inputType,
+    isSubmit: input.fp.isSubmit,
+    label: input.fp.label,
+    origin: input.fp.origin,
+    payload: input.payload,
+    role: input.fp.role,
+    tabId: String(input.tabId),
+    tag: input.fp.tag,
+    webmcpToolname: input.fp.webmcpToolname || "",
+  });
+  const encoded = new TextEncoder().encode(`tabwire-host-grant-v1\0${canonicalJson}`);
+  const hashBuf = await crypto.subtle.digest("SHA-256", encoded);
+  const arr = new Uint8Array(hashBuf);
+  let hex = "";
+  for (let i = 0; i < arr.length; i++) {
+    hex += arr[i].toString(16).padStart(2, "0");
+  }
+  return hex;
 }
 
 export function isValidExtensionPageSender(
