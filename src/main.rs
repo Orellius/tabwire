@@ -3,6 +3,7 @@ mod cdp;
 mod cli;
 mod diff;
 mod engine;
+mod grant;
 mod guard;
 mod hub;
 mod img;

@@ -1,3 +1,4 @@
+use crate::grant::{GrantAuthorization, GrantCheckRequest, GrantVerifier};
 use crate::policy::{extract_host, HardLockConfig, Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -101,6 +102,14 @@ pub struct TargetFingerprint {
     pub in_form: bool,
     #[serde(default)]
     pub is_content_editable: bool,
+    #[serde(default)]
+    pub autocomplete: String,
+    #[serde(default)]
+    pub form_action_override: String,
+    #[serde(default)]
+    pub webmcp_toolname: String,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +118,13 @@ pub struct GateDecision {
     pub reason: String,
     pub summary: String,
     pub allow_session_grant: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionCheck {
+    Allow,
+    Granted(GrantAuthorization),
+    Gate(GateDecision),
 }
 
 /// Blocks browser-internal, extension, and script/executable URI schemes (including WHATWG
@@ -182,14 +198,10 @@ pub fn is_eval_allowed_origin(url: &str, allowed: &[String]) -> bool {
     };
     let scheme = scheme.to_ascii_lowercase();
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('\\') {
+    if authority.contains('\\') || authority.contains('@') {
         return false;
     }
-    let host_port = authority
-        .rsplit('@')
-        .next()
-        .unwrap_or(authority)
-        .to_ascii_lowercase();
+    let host_port = authority.to_ascii_lowercase();
     let host = if host_port.starts_with('[') {
         host_port
             .split(']')
@@ -259,11 +271,7 @@ fn has_whole_phrase(joined: &str, phrase: &str) -> bool {
 }
 
 fn tokenize_hebrew(text: &str) -> Vec<String> {
-    let stripped: String = text
-        .chars()
-        .filter(|&c| !('\u{0591}'..='\u{05C7}').contains(&c))
-        .collect();
-    stripped
+    crate::grant::strip_invisible_and_niqqud(text)
         .split(|c: char| !('\u{05D0}'..='\u{05EA}').contains(&c))
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -319,24 +327,29 @@ pub fn contains_always_hitl_keyword_scoped(text: &str, include_action_only: bool
         }
     }
 
-    let lower = text.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if tokens.is_empty() {
-        return false;
+    for tokens in [
+        crate::grant::tokenize_ascii(text),
+        crate::grant::tokenize_ascii_subtokens(text),
+    ] {
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens.iter().any(|t| {
+            rp.always_hitl_words.contains(t)
+                || (include_action_only && rp.action_only_hitl_words.contains(t))
+        }) {
+            return true;
+        }
+        let joined = tokens.join(" ");
+        if rp
+            .always_hitl_phrases
+            .iter()
+            .any(|p| has_whole_phrase(&joined, p))
+        {
+            return true;
+        }
     }
-    if tokens.iter().any(|t| {
-        rp.always_hitl_words.contains(*t)
-            || (include_action_only && rp.action_only_hitl_words.contains(*t))
-    }) {
-        return true;
-    }
-    let joined = tokens.join(" ");
-    rp.always_hitl_phrases
-        .iter()
-        .any(|p| has_whole_phrase(&joined, p))
+    false
 }
 
 /// Deterministic keyword matcher mirroring shared risk policy across control label and form action.
@@ -344,11 +357,12 @@ pub fn contains_risk_keyword_scoped(text: &str, include_action_only: bool) -> bo
     if contains_always_hitl_keyword_scoped(text, include_action_only) {
         return true;
     }
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
+    crate::grant::tokenize_ascii(text)
+        .iter()
         .any(|t| t == "submit")
 }
 
+#[cfg(test)]
 pub fn classify_action(
     action: &str,
     key_value: Option<&str>,
@@ -357,8 +371,23 @@ pub fn classify_action(
     url: &str,
     cfg: &HardLockConfig,
 ) -> Option<GateDecision> {
+    match classify_action_with_grant(action, key_value, webmcp_tool, fp, url, cfg, None) {
+        ActionCheck::Gate(d) => Some(d),
+        ActionCheck::Allow | ActionCheck::Granted(_) => None,
+    }
+}
+
+pub fn classify_action_with_grant(
+    action: &str,
+    key_value: Option<&str>,
+    webmcp_tool: Option<&str>,
+    fp: &TargetFingerprint,
+    url: &str,
+    cfg: &HardLockConfig,
+    grants: Option<&dyn GrantVerifier>,
+) -> ActionCheck {
     if hard_lock_exempt(url, cfg) {
-        return None;
+        return ActionCheck::Allow;
     }
 
     // Benign non-activating actions never trigger Hard Lock
@@ -366,14 +395,14 @@ pub fn classify_action(
         action,
         "hover" | "scroll" | "locate" | "wait_selector" | "wait_text" | "wait_url"
     ) {
-        return None;
+        return ActionCheck::Allow;
     }
 
     if action == "webmcp" {
         if cfg.gate_external_submits || cfg.gate_risk_controls {
             let tool = webmcp_tool.unwrap_or("unknown");
             let irreversible = contains_always_hitl_keyword(&format!("{tool} {}", fp.form_action));
-            return Some(GateDecision {
+            return ActionCheck::Gate(GateDecision {
                 category: RiskCategory::WebMcp,
                 reason: if irreversible {
                     format!(
@@ -386,7 +415,7 @@ pub fn classify_action(
                 allow_session_grant: !irreversible,
             });
         }
-        return None;
+        return ActionCheck::Allow;
     }
 
     let is_cred_field = fp.input_type.eq_ignore_ascii_case("password");
@@ -399,25 +428,38 @@ pub fn classify_action(
         let is_activate = raw.is_empty()
             || raw.split('+').any(|part| {
                 let p = part.trim();
-                matches!(p, "" | "enter" | "return" | "space")
+                matches!(p, "" | "enter" | "return" | "numpadenter" | "space")
             });
         if !is_activate {
-            return None;
+            return ActionCheck::Allow;
         }
     } else if matches!(action, "type" | "fill") {
-        // Password fields, payment/security URLs, and sensitive credential/financial inputs
-        // (CVV, OTP, 2FA, IBAN, password) MUST NEVER exit early as plain text inputs!
+        // Opaque/cross-origin iframes MUST be gated before any text-input early return.
+        if fp.tag == "iframe" && cfg.gate_risk_controls {
+            return ActionCheck::Gate(GateDecision {
+                category: RiskCategory::RiskControl,
+                reason:
+                    "Typing or filling inside an opaque/cross-origin <iframe> always requires explicit human approval"
+                        .into(),
+                summary: format!("{action} <iframe>"),
+                allow_session_grant: false,
+            });
+        }
+        // Password fields, payment/security URLs, credential autocomplete, and sensitive inputs
+        // (CVV, OTP, 2FA, IBAN, card, password) MUST NEVER exit early as plain text inputs!
         if cfg.gate_risk_controls
             && (is_cred_field
-                || is_payment_or_security_url(url)
-                || contains_always_hitl_keyword_scoped(&fp.label, false))
+                || crate::grant::is_sensitive_autocomplete(&fp.autocomplete)
+                || crate::grant::is_hard_floor_url(url)
+                || contains_always_hitl_keyword_scoped(&fp.label, false)
+                || crate::grant::is_hard_floor_text(&fp.label))
         {
             let lbl = if fp.label.is_empty() {
                 "sensitive field"
             } else {
                 fp.label.as_str()
             };
-            return Some(GateDecision {
+            return ActionCheck::Gate(GateDecision {
                 category: RiskCategory::RiskControl,
                 reason: format!(
                     "Typing or filling into a sensitive, payment, or security field ('{lbl}') is always Hard-Blocked and requires explicit human approval"
@@ -436,15 +478,15 @@ pub fn classify_action(
                     "" | "text" | "search" | "email" | "url" | "tel" | "number"
                 ));
         if is_text_input && !fp.is_submit {
-            return None;
+            return ActionCheck::Allow;
         }
     } else if !matches!(action, "click" | "dblclick") {
-        return None;
+        return ActionCheck::Allow;
     }
 
     // Cross-origin iframes cannot be inspected safely via elementFromPoint -> gate on external sites
     if fp.tag == "iframe" && cfg.gate_risk_controls {
-        return Some(GateDecision {
+        return ActionCheck::Gate(GateDecision {
             category: RiskCategory::RiskControl,
             reason:
                 "Clicking inside an opaque/cross-origin <iframe> always requires explicit human approval"
@@ -454,14 +496,18 @@ pub fn classify_action(
         });
     }
 
-    // Password inputs and payment/billing/checkout/security URLs are ALWAYS Hard-Blocked.
-    if cfg.gate_risk_controls && (is_cred_field || is_payment_or_security_url(url)) {
+    // Password inputs, credential autocomplete, and payment/billing/checkout/security URLs are ALWAYS Hard-Blocked.
+    if cfg.gate_risk_controls
+        && (is_cred_field
+            || crate::grant::is_sensitive_autocomplete(&fp.autocomplete)
+            || crate::grant::is_hard_floor_url(url))
+    {
         let lbl = if fp.label.is_empty() {
             fp.tag.as_str()
         } else {
             fp.label.as_str()
         };
-        return Some(GateDecision {
+        return ActionCheck::Gate(GateDecision {
             category: RiskCategory::RiskControl,
             reason: format!(
                 "Payment, billing, or security/password flow ('{lbl}') is always Hard-Blocked and requires explicit human approval"
@@ -476,19 +522,36 @@ pub fn classify_action(
     let submits_form = fp.is_submit || (action == "key" && fp.in_form);
     let is_nav_link = fp.tag == "a" && !fp.is_submit && !fp.role.eq_ignore_ascii_case("button");
     let combined = if submits_form {
-        format!("{} {}", fp.label, fp.form_action)
+        format!(
+            "{} {} {}",
+            fp.label, fp.form_action, fp.form_action_override
+        )
     } else {
         fp.label.clone()
     };
-    let is_always_hitl = contains_always_hitl_keyword_scoped(&combined, !is_nav_link);
+    let is_always_hitl = contains_always_hitl_keyword_scoped(&combined, !is_nav_link)
+        || !fp.webmcp_toolname.is_empty();
 
     if cfg.gate_risk_controls && is_always_hitl {
+        if let Some(verifier) = grants {
+            let req = GrantCheckRequest {
+                category: RiskCategory::RiskControl,
+                action,
+                url,
+                fp: Some(fp),
+                files: &[],
+                now: crate::grant::now_unix_secs(),
+            };
+            if let Some(auth) = verifier.try_authorize_and_consume(&req) {
+                return ActionCheck::Granted(auth);
+            }
+        }
         let lbl = if fp.label.is_empty() {
             fp.tag.as_str()
         } else {
             fp.label.as_str()
         };
-        return Some(GateDecision {
+        return ActionCheck::Gate(GateDecision {
             category: RiskCategory::RiskControl,
             reason: format!(
                 "Control '{lbl}' is irreversible, financial, or high-impact and always requires confirmation"
@@ -504,12 +567,25 @@ pub fn classify_action(
         && !is_search_control
         && (submits_form || contains_risk_keyword_scoped(&combined, !is_nav_link))
     {
+        if let Some(verifier) = grants {
+            let req = GrantCheckRequest {
+                category: RiskCategory::ExternalSubmit,
+                action,
+                url,
+                fp: Some(fp),
+                files: &[],
+                now: crate::grant::now_unix_secs(),
+            };
+            if let Some(auth) = verifier.try_authorize_and_consume(&req) {
+                return ActionCheck::Granted(auth);
+            }
+        }
         let lbl = if fp.label.is_empty() {
             "form submission"
         } else {
             fp.label.as_str()
         };
-        return Some(GateDecision {
+        return ActionCheck::Gate(GateDecision {
             category: RiskCategory::ExternalSubmit,
             reason: format!("External form submission ({lbl})"),
             summary: format!("{action} submit \"{lbl}\""),
@@ -517,12 +593,49 @@ pub fn classify_action(
         });
     }
 
-    None
+    ActionCheck::Allow
 }
 
+#[cfg(test)]
 pub fn classify_upload(url: &str, files: &[String], cfg: &HardLockConfig) -> Option<GateDecision> {
+    match classify_upload_with_grant(url, files, cfg, None) {
+        ActionCheck::Gate(d) => Some(d),
+        ActionCheck::Allow | ActionCheck::Granted(_) => None,
+    }
+}
+
+#[cfg(test)]
+pub fn classify_upload_with_grant(
+    url: &str,
+    files: &[String],
+    cfg: &HardLockConfig,
+    grants: Option<&dyn GrantVerifier>,
+) -> ActionCheck {
+    classify_upload_with_grant_fp(url, files, None, cfg, grants)
+}
+
+pub fn classify_upload_with_grant_fp(
+    url: &str,
+    files: &[String],
+    fp: Option<&TargetFingerprint>,
+    cfg: &HardLockConfig,
+    grants: Option<&dyn GrantVerifier>,
+) -> ActionCheck {
     if hard_lock_exempt(url, cfg) || !cfg.gate_uploads {
-        return None;
+        return ActionCheck::Allow;
+    }
+    if let Some(verifier) = grants {
+        let req = GrantCheckRequest {
+            category: RiskCategory::Upload,
+            action: "upload",
+            url,
+            fp,
+            files,
+            now: crate::grant::now_unix_secs(),
+        };
+        if let Some(auth) = verifier.try_authorize_and_consume(&req) {
+            return ActionCheck::Granted(auth);
+        }
     }
     let names: Vec<String> = files
         .iter()
@@ -534,11 +647,11 @@ pub fn classify_upload(url: &str, files: &[String], cfg: &HardLockConfig) -> Opt
                 .to_string()
         })
         .collect();
-    Some(GateDecision {
+    ActionCheck::Gate(GateDecision {
         category: RiskCategory::Upload,
         reason: format!("Uploading {} file(s) to external origin", files.len()),
         summary: format!("UPLOAD {}", names.join(", ")),
-        allow_session_grant: true,
+        allow_session_grant: !crate::grant::is_hard_floor_url(url),
     })
 }
 
@@ -591,8 +704,14 @@ pub fn fingerprints_match(before: &TargetFingerprint, after: &TargetFingerprint)
         && before.label == after.label
         && before.input_type == after.input_type
         && before.form_action == after.form_action
+        && before.form_action_override == after.form_action_override
         && before.href == after.href
         && before.is_submit == after.is_submit
+        && before.in_form == after.in_form
+        && before.is_content_editable == after.is_content_editable
+        && before.autocomplete == after.autocomplete
+        && before.webmcp_toolname == after.webmcp_toolname
+        && before.truncated == after.truncated
 }
 
 pub fn compute_action_digest(
@@ -677,12 +796,20 @@ pub fn cdp_inspect_target_js(
       el = inner;
     }}
   }}
-  const btn = el && el.closest ? (el.closest('button,a[href],input,select,textarea,[role="button"],[role="link"],[contenteditable="true"],[role="textbox"],form') || el) : el;
+  const directIframe = el && el.tagName && el.tagName.toLowerCase() === 'iframe';
+  const btn = directIframe
+    ? el
+    : (el && el.closest
+        ? (el.closest('iframe,button,a[href],input,select,textarea,[role="button"],[role="link"],[role="menuitem"],[role="checkbox"],[role="switch"],[role="option"],[role="tab"],[contenteditable="true"],[role="textbox"],form') || el)
+        : el);
   const isContentEditable = Boolean((el && el.isContentEditable) || (btn && btn.isContentEditable) || (btn && btn.getAttribute && btn.getAttribute('contenteditable') === 'true'));
   const tag = btn ? btn.tagName.toLowerCase() : '';
   const role = btn ? (btn.getAttribute('role') || '') : '';
   const inputType = btn ? (btn.getAttribute('type') || '').toLowerCase() : '';
-  const form = btn ? (btn.form || (btn.closest ? btn.closest('form') : null)) : null;
+  const autocomplete = btn ? String(btn.getAttribute('autocomplete') || '') : '';
+  const form = btn ? ((btn.form && btn.form.tagName === 'FORM' ? btn.form : null) || (btn.closest ? btn.closest('form') : null)) : null;
+  const webmcpToolname = form ? String(form.getAttribute('toolname') || '').trim() : '';
+  const webmcpDesc = form ? String(form.getAttribute('tooldescription') || '').trim() : '';
   const isSubmit = Boolean(
     btn && (
       (tag === 'button' && (!inputType || inputType === 'submit')) ||
@@ -690,28 +817,57 @@ pub fn cdp_inspect_target_js(
       action === 'webmcp'
     ) && (form || inputType === 'submit')
   );
-  // Combine ALL semantic label attributes + visible text so name/title can never hide destructive text
+  let truncated = false;
+  const capField = (raw, maxLen) => {{
+    const s = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (s.length > maxLen) {{ truncated = true; return s.slice(0, maxLen); }}
+    return s;
+  }};
+  const defaultSubmitter = (action === 'key' && form)
+    ? form.querySelector('button[type="submit"],button:not([type]),input[type="submit"],input[type="image"]')
+    : null;
+  const labelledBy = btn && btn.getAttribute ? String(btn.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => {{
+    const node = document.getElementById(id);
+    return node ? (node.innerText || node.textContent || '') : '';
+  }}).join(' ') : '';
+  const childAlts = btn && btn.querySelectorAll
+    ? Array.from(btn.querySelectorAll('img[alt],area[alt]')).map(n => n.getAttribute('alt') || '').join(' ')
+    : '';
+  // Put visible text + alt attributes first so long aria-label/title filler cannot truncate away destructive text!
   const labelParts = btn ? [
+    btn.innerText,
+    btn.textContent,
+    btn.getAttribute('alt'),
+    childAlts,
+    labelledBy,
     btn.getAttribute('aria-label'),
     btn.getAttribute('title'),
     btn.getAttribute('value'),
     btn.getAttribute('placeholder'),
     btn.getAttribute('name'),
-    btn.innerText,
-    btn.textContent,
+    webmcpDesc,
+    defaultSubmitter ? (defaultSubmitter.innerText || defaultSubmitter.textContent || defaultSubmitter.getAttribute('value') || defaultSubmitter.getAttribute('aria-label')) : '',
   ].filter(Boolean).map(s => String(s).replace(/\s+/g, ' ').trim()).filter(Boolean) : [];
-  const labelRaw = Array.from(new Set(labelParts)).join(' ');
+  const labelJoined = Array.from(new Set(labelParts)).join(' ');
+  const rawFormAction = form ? (typeof form.getAttribute('action') === 'string' ? form.getAttribute('action') : (typeof form.action === 'string' ? form.action : '')) : '';
+  const rawFormActionOverride = (btn && btn.getAttribute ? (btn.getAttribute('formaction') || '') : '')
+    || (defaultSubmitter && defaultSubmitter.getAttribute ? (defaultSubmitter.getAttribute('formaction') || '') : '');
+  const rawHref = btn && btn.getAttribute ? String(btn.getAttribute('href') || '') : '';
   return JSON.stringify({{
     origin: location.origin || location.href,
     tag,
     role,
-    label: labelRaw.slice(0, 220),
+    label: capField(labelJoined, 1024),
     inputType,
-    formAction: form ? String(form.getAttribute('action') || form.action || '').slice(0, 200) : '',
-    href: btn && btn.getAttribute ? String(btn.getAttribute('href') || '').slice(0, 200) : '',
+    formAction: capField(rawFormAction, 1024),
+    formActionOverride: capField(rawFormActionOverride, 1024),
+    href: capField(rawHref, 1024),
     isSubmit,
     inForm: Boolean(form),
     isContentEditable,
+    autocomplete: capField(autocomplete, 128),
+    webmcpToolname: capField(webmcpToolname, 128),
+    truncated,
   }});
 }})()"#
     )
@@ -747,7 +903,7 @@ pub fn request_native_os_approval(
             applescript_string(&body),
             timeout_secs.clamp(10, 180)
         );
-        let out = Command::new("osascript")
+        let out = Command::new("/usr/bin/osascript")
             .arg("-e")
             .arg(&script)
             .stdin(Stdio::null())
@@ -797,6 +953,7 @@ pub fn request_native_os_approval(
 pub fn is_valid_bundle_id(id: &str) -> bool {
     let trimmed = id.trim();
     !trimmed.is_empty()
+        && !trimmed.starts_with('-')
         && trimmed.len() <= 128
         && trimmed.contains('.')
         && trimmed
@@ -850,7 +1007,7 @@ pub fn is_browser_bundle_id(bundle_id: &str, target_browser: &str) -> bool {
 pub fn capture_frontmost_app() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let front = Command::new("lsappinfo")
+        let front = Command::new("/usr/bin/lsappinfo")
             .arg("front")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -863,7 +1020,7 @@ pub fn capture_frontmost_app() -> Option<String> {
         if asn.is_empty() {
             return None;
         }
-        let info = Command::new("lsappinfo")
+        let info = Command::new("/usr/bin/lsappinfo")
             .args(["info", "-only", "bundleid", &asn])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -888,7 +1045,7 @@ pub fn restore_frontmost_app(bundle_id: &str) {
         if !is_valid_bundle_id(bundle_id) {
             return;
         }
-        let _ = Command::new("open")
+        let _ = Command::new("/usr/bin/open")
             .args(["-b", bundle_id])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -933,17 +1090,26 @@ pub fn write_audit_entry(
     summary: &str,
     digest: &str,
 ) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    let dir = PathBuf::from(home).join(".tabwire");
-    if fs::create_dir_all(&dir).is_err() {
+    let Ok(home) = std::env::var("HOME") else {
+        return;
+    };
+    let home_path = PathBuf::from(&home);
+    if !home_path.is_absolute() || home.trim().is_empty() {
         return;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let dir = home_path.join(".tabwire");
+    if dir.symlink_metadata().is_err() && fs::create_dir_all(&dir).is_err() {
+        return;
     }
-    let path = dir.join("audit.log");
+    let Ok(meta) = dir.symlink_metadata() else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return;
+    }
+    let safe_origin = crate::policy::extract_origin(origin)
+        .unwrap_or_else(|| origin.split(['?', '#']).next().unwrap_or("").to_string());
+    let (safe_summary, _) = crate::blind::redact_text(summary);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -953,17 +1119,44 @@ pub fn write_audit_entry(
         "outcome": outcome,
         "backend": backend,
         "category": category,
-        "origin": origin,
-        "summary": summary.chars().take(160).collect::<String>(),
+        "origin": safe_origin,
+        "summary": safe_summary.chars().take(160).collect::<String>(),
         "digest": &digest[..16.min(digest.len())],
     });
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        #[cfg(unix)]
+    let path = dir.join("audit.log");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(&path)
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            use std::os::unix::io::AsRawFd;
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: `f.as_raw_fd()` is open and `st` is writable.
+            if unsafe { libc::fstat(f.as_raw_fd(), &mut st) } != 0 {
+                return;
+            }
+            // SAFETY: `geteuid` has no preconditions.
+            let euid = unsafe { libc::geteuid() };
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG
+                || st.st_uid != euid
+                || st.st_nlink != 1
+                || (st.st_mode & 0o077) != 0
+            {
+                return;
+            }
+            let _ = writeln!(f, "{rec}");
         }
-        let _ = writeln!(f, "{rec}");
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "{rec}");
+        }
     }
 }
 
@@ -1452,6 +1645,7 @@ mod tests {
             is_submit: true,
             in_form: true,
             is_content_editable: false,
+            ..Default::default()
         };
         assert!(classify_action(
             "click",
@@ -1475,6 +1669,7 @@ mod tests {
             is_submit: false,
             in_form: false,
             is_content_editable: false,
+            ..Default::default()
         };
         let pay_gate = classify_action(
             "click",
@@ -1500,6 +1695,7 @@ mod tests {
             is_submit: false,
             in_form: false,
             is_content_editable: false,
+            ..Default::default()
         };
         let heb_gate = classify_action(
             "click",
@@ -1598,5 +1794,111 @@ mod tests {
             &cfg
         )
         .is_none());
+    }
+
+    struct AllowAllMockVerifier;
+
+    impl GrantVerifier for AllowAllMockVerifier {
+        fn try_authorize_and_consume(
+            &self,
+            req: &GrantCheckRequest<'_>,
+        ) -> Option<GrantAuthorization> {
+            let (origin, actions) = crate::grant::evaluate_request_scope(req)?;
+            Some(GrantAuthorization {
+                grant_id: "grt_mock12345678".into(),
+                category: req.category,
+                origin,
+                actions,
+                remaining: 0,
+            })
+        }
+
+        fn active_summary(&self, _now: u64) -> crate::grant::GrantSummary {
+            crate::grant::GrantSummary {
+                active_count: 1,
+                nearest_ttl_secs: Some(300),
+            }
+        }
+    }
+
+    #[test]
+    fn guard_respects_valid_grant_and_never_bypasses_hard_floor() {
+        let cfg = HardLockConfig {
+            policy_mode: crate::policy::PolicyMode::Strict,
+            gate_external_submits: true,
+            ..HardLockConfig::default()
+        };
+        let verifier = AllowAllMockVerifier;
+
+        // Publish on allowed origin -> Granted
+        let pub_fp = TargetFingerprint {
+            origin: "https://x.com".into(),
+            tag: "button".into(),
+            role: "button".into(),
+            label: "Publish".into(),
+            is_submit: true,
+            in_form: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            classify_action_with_grant(
+                "click",
+                None,
+                None,
+                &pub_fp,
+                "https://x.com/compose",
+                &cfg,
+                Some(&verifier)
+            ),
+            ActionCheck::Granted(_)
+        ));
+
+        // Delete button -> STILL Gated even with AllowAllMockVerifier
+        let del_fp = TargetFingerprint {
+            label: "Delete post".into(),
+            ..pub_fp.clone()
+        };
+        assert!(matches!(
+            classify_action_with_grant(
+                "click",
+                None,
+                None,
+                &del_fp,
+                "https://x.com/compose",
+                &cfg,
+                Some(&verifier)
+            ),
+            ActionCheck::Gate(_)
+        ));
+
+        // Payment URL -> STILL Gated
+        assert!(matches!(
+            classify_action_with_grant(
+                "click",
+                None,
+                None,
+                &pub_fp,
+                "https://checkout.stripe.com/pay",
+                &cfg,
+                Some(&verifier)
+            ),
+            ActionCheck::Gate(_)
+        ));
+
+        // Routine external upload -> Granted; upload on payment URL -> STILL Gated
+        let files = vec!["/tmp/release.png".to_string()];
+        assert!(matches!(
+            classify_upload_with_grant("https://x.com/compose", &files, &cfg, Some(&verifier)),
+            ActionCheck::Granted(_)
+        ));
+        assert!(matches!(
+            classify_upload_with_grant(
+                "https://checkout.stripe.com/upload",
+                &files,
+                &cfg,
+                Some(&verifier)
+            ),
+            ActionCheck::Gate(_)
+        ));
     }
 }
