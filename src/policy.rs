@@ -248,37 +248,52 @@ impl Policy {
         if !p.is_absolute() {
             return Err(format!("upload path must be absolute: {path_str}"));
         }
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            let cp = CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| "upload path contains NUL byte".to_string())?;
+            // SAFETY: `cp` is NUL-terminated; O_NOFOLLOW rejects symlink upload redirection.
+            let fd = unsafe {
+                libc::open(
+                    cp.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                )
+            };
+            if fd < 0 {
+                return Err(format!(
+                    "upload file refused or missing (O_NOFOLLOW): {path_str}"
+                ));
+            }
+            // SAFETY: `fd` is uniquely owned by `file` so it closes cleanly on all paths.
+            let file = unsafe { std::os::unix::io::FromRawFd::from_raw_fd(fd) };
+            let file: fs::File = file;
+            // SAFETY: `libc::stat` is a plain C struct safe to zero-initialize.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: `file.as_raw_fd()` is open and `st` is writable.
+            let rc = unsafe { libc::fstat(file.as_raw_fd(), &mut st) };
+            if rc != 0 || (st.st_mode & libc::S_IFMT) != libc::S_IFREG || st.st_nlink != 1 {
+                return Err(format!(
+                    "upload file must be a regular non-hardlinked file: {path_str}"
+                ));
+            }
+        }
         if !p.is_file() {
             return Err(format!("upload file does not exist: {path_str}"));
         }
         let norm = p
             .canonicalize()
             .map_err(|e| format!("canonicalize failed: {e}"))?;
-        let norm_s = norm.to_string_lossy().to_lowercase();
+        let norm_s = norm.to_string_lossy();
         let base = norm
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_lowercase();
 
-        let blocked = base == ".env"
-            || (base.starts_with(".env.")
-                && !base.ends_with(".example")
-                && !base.ends_with(".sample"))
-            || base.ends_with(".pem")
-            || base.ends_with(".key")
-            || base.ends_with(".p12")
-            || base.ends_with(".pfx")
-            || base == "credentials.json"
-            || base == "token.json"
-            || base == "config.json" && norm_s.contains("/.config/tabwire/")
-            || base.starts_with("id_rsa")
-            || base.starts_with("id_ed25519")
-            || norm_s.contains("/.ssh/")
-            || norm_s.contains("/.gnupg/")
-            || norm_s.contains("/.aws/credentials");
-
-        if blocked {
+        if crate::grant::is_sensitive_upload_path(&norm_s) {
             return Err(format!(
                 "Refused uploading sensitive/credential file: {base}"
             ));

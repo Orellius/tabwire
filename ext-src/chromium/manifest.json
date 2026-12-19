@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Tabwire",
   "short_name": "Tabwire",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "homepage_url": "https://github.com/Orellius/tabwire",
   "description": "Ultra-fast local AI browser bridge: Zero-Infobar Fast Path, auto-detaching lazy CDP, WebMCP, and Hard Lock.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3a1N1sM+ZOZTPgK8IVL0njs1hLec7oAkfQtMsBAuBvi4k5FZaRQWBshIaqSjr7jv80juEttfyNhjtWXs+fV9NMh4D/9IsdVDU19KfVxOA5JlrWIYB+A93zj4ci9czEON3V7fmgpSEqNEGWKsl9Wmb/7vJqePJYmruGAm+C4w9DzwJNILq2r6L7PNjNaE8hoPEXkmbHRk+DGvPPqypVDE4XvDCeDDQJo0JWpReMblxJnwFP4rZaiPd98BclFQqOAvTQBBrLakdbDAb+MzJ8BHceoenpfH+vSRm0nw4yHkWV9nWgE7XliOBOUvLrzA+7vPa2O9pZ+4xL+1mJ5l5pOoOQIDAQAB",
