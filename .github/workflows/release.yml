@@ -14,15 +14,15 @@ jobs:
     name: Package Chrome Web Store, Unpacked & Firefox AMO zips
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun test
       - run: bun run package:store
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: store-zips
           path: dist/store/*.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ext-chromium
           path: dist/chromium
@@ -40,12 +40,12 @@ jobs:
           - os: ubuntu-latest
             target_label: linux-x86_64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: ext-chromium
           path: dist/chromium
@@ -61,7 +61,7 @@ jobs:
           cp target/release/tabwire release-stage/tabwire
           cp -R dist/chromium release-stage/ext/chromium
           COPYFILE_DISABLE=1 tar -czf "release-artifacts/tabwire-${CARGO_VER}-${{ matrix.target_label }}.tar.gz" -C release-stage tabwire ext
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.target_label }}
           path: release-artifacts/*.tar.gz
@@ -74,11 +74,11 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: store-zips
           path: artifacts
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: bin-*
           path: artifacts
@@ -100,7 +100,7 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify server.json version matches Cargo.toml and tag
         shell: bash
         run: |

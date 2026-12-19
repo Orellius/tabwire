@@ -6,11 +6,12 @@ use crate::blind::{
 };
 use crate::cdp::CdpClient;
 use crate::diff::{format_diff_snap, format_full_snap, SnapCache, SnapPayload};
+use crate::grant::{now_unix_secs, GrantStore, GrantVerifier};
 use crate::guard::{
-    cdp_inspect_target_js, classify_action, classify_blind_store, classify_eval, classify_upload,
-    compute_action_digest, fingerprints_match, is_allowed_navigation_url,
-    is_payment_or_security_url, is_protected_browser_url, request_native_os_approval,
-    write_audit_entry, RiskCategory, TargetFingerprint,
+    cdp_inspect_target_js, classify_action_with_grant, classify_blind_store, classify_eval,
+    classify_upload_with_grant_fp, compute_action_digest, fingerprints_match,
+    is_allowed_navigation_url, is_payment_or_security_url, is_protected_browser_url,
+    request_native_os_approval, write_audit_entry, ActionCheck, RiskCategory, TargetFingerprint,
 };
 use crate::hub::{BrowserEndpoint, BrowserPool};
 use crate::img::{compress_to_jpeg, diff_image_bytes_against_file, DEFAULT_DIFF_THRESHOLD};
@@ -363,6 +364,23 @@ impl BrowserEngine {
             self.cdp.port(),
             if cdp_ok { "ONLINE" } else { "offline" }
         ));
+
+        let grant_summary = GrantStore::load_default()
+            .ok()
+            .map(|s| s.active_summary(now_unix_secs()))
+            .unwrap_or_default();
+        if grant_summary.active_count > 0 {
+            let ttl_label = grant_summary
+                .nearest_ttl_secs
+                .map(|s| format!("{s}s"))
+                .unwrap_or_else(|| "?".into());
+            lines.push(format!(
+                "- grants = active:{} nearest_ttl:{ttl_label}",
+                grant_summary.active_count
+            ));
+        } else {
+            lines.push("- grants = active:0".to_string());
+        }
 
         if eps.is_empty() {
             lines.push(format!(
@@ -883,6 +901,10 @@ impl BrowserEngine {
     }
 
     fn tool_act(&mut self, args: &Value) -> Result<ToolOutput, String> {
+        self.tool_act_inner(args, true)
+    }
+
+    fn tool_act_inner(&mut self, args: &Value, allow_grants: bool) -> Result<ToolOutput, String> {
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
@@ -945,7 +967,9 @@ impl BrowserEngine {
 
         let hard_lock_json = self.hard_lock_envelope();
         let summary = match self.resolve_backend(args)? {
-            Backend::CdpDirect => self.cdp_act(args, action, target, value, trusted, natural)?,
+            Backend::CdpDirect => {
+                self.cdp_act(args, action, target, value, trusted, natural, allow_grants)?
+            }
             Backend::Hub(ep) => {
                 let tid = self.resolve_hub_tab(&ep, args)?;
                 let mut payload = json!({
@@ -1009,6 +1033,7 @@ impl BrowserEngine {
         Ok(ToolOutput::text(msg))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn cdp_act(
         &mut self,
         args: &Value,
@@ -1017,14 +1042,29 @@ impl BrowserEngine {
         value: Option<&str>,
         trusted: bool,
         natural: bool,
+        allow_grants: bool,
     ) -> Result<String, String> {
         let tid = str_tab_id(args).or_else(|| self.get_last_cdp_tab());
-        let coord = args
-            .get("coordinate")
-            .and_then(|v| v.as_array())
-            .filter(|a| a.len() == 2)
-            .and_then(|a| Some((a[0].as_f64()?, a[1].as_f64()?)));
+        let coord: Option<(f64, f64)> = match args.get("coordinate") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let arr = v
+                    .as_array()
+                    .filter(|a| a.len() == 2)
+                    .ok_or("INVALID_COORDINATE: coordinate must be a [x, y] number array")?;
+                let x = arr[0]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("INVALID_COORDINATE: x must be a finite number")?;
+                let y = arr[1]
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("INVALID_COORDINATE: y must be a finite number")?;
+                Some((x, y))
+            }
+        };
         let wm_tool = args.get("webmcpTool").and_then(|v| v.as_str());
+        let mut approved_ctx: Option<(TargetFingerprint, String, bool)> = None;
 
         // Mandatory Hard Lock chokepoint for Direct CDP mode (cannot be bypassed by LLM or batch)
         if matches!(
@@ -1045,67 +1085,136 @@ impl BrowserEngine {
             } else {
                 fp_before.origin.clone()
             };
-            if let Some(decision) = classify_action(
+            let before_origin = extract_origin(&url_for_policy);
+            let before_hard_floor = crate::grant::is_hard_floor_url(&url_for_policy);
+            let grant_store = if allow_grants {
+                GrantStore::load_default().ok()
+            } else {
+                None
+            };
+            let verifier_ref: Option<&dyn GrantVerifier> =
+                grant_store.as_ref().map(|s| s as &dyn GrantVerifier);
+            match classify_action_with_grant(
                 action,
                 value,
                 wm_tool,
                 &fp_before,
                 &url_for_policy,
                 &self.policy.hard_lock,
+                verifier_ref,
             ) {
-                let tid_str = tid.as_deref().unwrap_or("default");
-                let digest = compute_action_digest(
-                    decision.category,
-                    tid_str,
-                    &fp_before,
-                    value.or(wm_tool).unwrap_or(""),
-                );
-                if let Err(err) = request_native_os_approval(
-                    &decision,
-                    &url_for_policy,
-                    &digest,
-                    self.policy.hard_lock.timeout_secs,
-                ) {
+                ActionCheck::Allow => {}
+                ActionCheck::Granted(auth) => {
+                    let tid_str = tid.as_deref().unwrap_or("default");
+                    let digest = compute_action_digest(
+                        auth.category,
+                        tid_str,
+                        &fp_before,
+                        value.or(wm_tool).unwrap_or(""),
+                    );
+                    let after_url = self.current_tab_url(args)?;
+                    let fp_after = self.cdp_inspect_target(
+                        tid.as_deref(),
+                        action,
+                        target,
+                        effective_coord,
+                        wm_tool,
+                    )?;
+                    if !fingerprints_match(&fp_before, &fp_after)
+                        || before_origin.is_none()
+                        || is_protected_browser_url(&after_url)
+                        || crate::grant::is_hard_floor_url(&after_url)
+                        || self.policy.check_url(&after_url, true).is_err()
+                        || before_origin != extract_origin(&after_url)
+                    {
+                        write_audit_entry(
+                            "toctou_blocked",
+                            "cdp-direct",
+                            auth.category.label(),
+                            &after_url,
+                            &auth.actions.join(","),
+                            &digest,
+                        );
+                        return Err(
+                            "LOCK_TOCTOU_MISMATCH: target or URL changed before execution"
+                                .to_string(),
+                        );
+                    }
                     write_audit_entry(
-                        "denied",
+                        "grant_allowed",
+                        "cdp-direct",
+                        "SCOPED GRANT",
+                        &url_for_policy,
+                        &format!("{} remaining={}", auth.actions.join(","), auth.remaining),
+                        &digest,
+                    );
+                    approved_ctx = Some((fp_before, url_for_policy, false));
+                }
+                ActionCheck::Gate(decision) => {
+                    let tid_str = tid.as_deref().unwrap_or("default");
+                    let digest = compute_action_digest(
+                        decision.category,
+                        tid_str,
+                        &fp_before,
+                        value.or(wm_tool).unwrap_or(""),
+                    );
+                    if let Err(err) = request_native_os_approval(
+                        &decision,
+                        &url_for_policy,
+                        &digest,
+                        self.policy.hard_lock.timeout_secs,
+                    ) {
+                        write_audit_entry(
+                            "denied",
+                            "cdp-direct",
+                            decision.category.label(),
+                            &url_for_policy,
+                            &decision.summary,
+                            &digest,
+                        );
+                        return Err(err);
+                    }
+                    // Anti-TOCTOU re-inspection immediately before executing approved action
+                    let after_url = self.current_tab_url(args)?;
+                    let fp_after = self.cdp_inspect_target(
+                        tid.as_deref(),
+                        action,
+                        target,
+                        effective_coord,
+                        wm_tool,
+                    )?;
+                    let hard_floor_escalated =
+                        !before_hard_floor && crate::grant::is_hard_floor_url(&after_url);
+                    if !fingerprints_match(&fp_before, &fp_after)
+                        || before_origin.is_none()
+                        || is_protected_browser_url(&after_url)
+                        || hard_floor_escalated
+                        || self.policy.check_url(&after_url, true).is_err()
+                        || before_origin != extract_origin(&after_url)
+                    {
+                        write_audit_entry(
+                            "toctou_blocked",
+                            "cdp-direct",
+                            decision.category.label(),
+                            &after_url,
+                            &decision.summary,
+                            &digest,
+                        );
+                        return Err(
+                            "LOCK_TOCTOU_MISMATCH: target or URL changed before execution"
+                                .to_string(),
+                        );
+                    }
+                    write_audit_entry(
+                        "approved",
                         "cdp-direct",
                         decision.category.label(),
                         &url_for_policy,
                         &decision.summary,
                         &digest,
                     );
-                    return Err(err);
+                    approved_ctx = Some((fp_before, url_for_policy, before_hard_floor));
                 }
-                // Anti-TOCTOU re-inspection immediately before executing approved action
-                let fp_after = self.cdp_inspect_target(
-                    tid.as_deref(),
-                    action,
-                    target,
-                    effective_coord,
-                    wm_tool,
-                )?;
-                if !fingerprints_match(&fp_before, &fp_after) {
-                    write_audit_entry(
-                        "toctou_blocked",
-                        "cdp-direct",
-                        decision.category.label(),
-                        &url_for_policy,
-                        &decision.summary,
-                        &digest,
-                    );
-                    return Err(
-                        "LOCK_TOCTOU_MISMATCH: target element changed between approval and execution"
-                            .to_string(),
-                    );
-                }
-                write_audit_entry(
-                    "approved",
-                    "cdp-direct",
-                    decision.category.label(),
-                    &url_for_policy,
-                    &decision.summary,
-                    &digest,
-                );
             }
         }
 
@@ -1181,13 +1290,14 @@ impl BrowserEngine {
             let txt = value.ok_or("value required for type/fill")?;
             if let Some(t) = target {
                 if natural {
-                    let _ = self.cdp_act(args, "click", Some(t), None, true, true)?;
+                    let _ = self.cdp_act(args, "click", Some(t), None, true, true, false)?;
                 } else {
-                    let _ = self.cdp.eval_js_isolated(
+                    let focus_res = self.cdp.eval_js_isolated(
                         tid.as_deref(),
                         &cdp_act_js("click", Some(t), None, None, None),
                         false,
-                    );
+                    )?;
+                    let _ = parse_act_json_or_err(focus_res)?;
                 }
             }
             if natural {
@@ -1211,7 +1321,7 @@ impl BrowserEngine {
         }
 
         // Hardware-trusted click/dblclick/hover, coordinate click, or Cubic Bézier natural motion
-        if trusted || natural || (target.is_none() && args.get("coordinate").is_some()) {
+        if trusted || natural || (target.is_none() && coord.is_some()) {
             let (x, y) = if let Some(t) = target {
                 let loc = self.cdp.eval_js_isolated(
                     tid.as_deref(),
@@ -1220,17 +1330,19 @@ impl BrowserEngine {
                 )?;
                 let s = parse_act_json_or_err(loc)?;
                 let v: Value = serde_json::from_str(&s).unwrap_or(Value::Null);
-                (
-                    v.get("x").and_then(|n| n.as_f64()).unwrap_or(0.0),
-                    v.get("y").and_then(|n| n.as_f64()).unwrap_or(0.0),
-                )
+                let lx = v
+                    .get("x")
+                    .and_then(|n| n.as_f64())
+                    .filter(|n| n.is_finite())
+                    .ok_or("LOCATE_FAILED: target returned invalid x coordinate")?;
+                let ly = v
+                    .get("y")
+                    .and_then(|n| n.as_f64())
+                    .filter(|n| n.is_finite())
+                    .ok_or("LOCATE_FAILED: target returned invalid y coordinate")?;
+                (lx, ly)
             } else {
-                let c = args
-                    .get("coordinate")
-                    .and_then(|v| v.as_array())
-                    .filter(|a| a.len() == 2)
-                    .ok_or("target or coordinate [x,y] required")?;
-                (c[0].as_f64().unwrap_or(0.0), c[1].as_f64().unwrap_or(0.0))
+                coord.ok_or("target or coordinate [x,y] required")?
             };
             let steps_count = if natural {
                 let path = bezier_mouse_path(self.cursor.0, self.cursor.1, x, y, &mut self.rng);
@@ -1253,6 +1365,48 @@ impl BrowserEngine {
                 )?;
                 1
             };
+            if action != "hover" {
+                if let Some((ref fp_before, ref before_url, before_hf)) = approved_ctx {
+                    // Re-verify URL, target, and hit-test at (x,y) against approved `fp_before`.
+                    let now_url = self.current_tab_url(args)?;
+                    let before_orig = extract_origin(before_url);
+                    let hf_escalated = !before_hf && crate::grant::is_hard_floor_url(&now_url);
+                    if before_orig.is_none()
+                        || before_orig != extract_origin(&now_url)
+                        || is_protected_browser_url(&now_url)
+                        || hf_escalated
+                        || self.policy.check_url(&now_url, true).is_err()
+                    {
+                        return Err(
+                            "LOCK_TOCTOU_MISMATCH: URL changed during trusted click motion"
+                                .to_string(),
+                        );
+                    }
+                    let hit_fp = self.cdp_inspect_target(
+                        tid.as_deref(),
+                        action,
+                        None,
+                        Some((x, y)),
+                        wm_tool,
+                    )?;
+                    if !fingerprints_match(fp_before, &hit_fp) {
+                        return Err(
+                            "LOCK_TOCTOU_MISMATCH: overlay or mutation intercepted trusted click"
+                                .to_string(),
+                        );
+                    }
+                    if target.is_some() {
+                        let target_fp =
+                            self.cdp_inspect_target(tid.as_deref(), action, target, None, wm_tool)?;
+                        if !fingerprints_match(fp_before, &target_fp) {
+                            return Err(
+                                "LOCK_TOCTOU_MISMATCH: target mutated during trusted click motion"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+            }
             self.cursor = (x, y);
 
             if action != "hover" {
@@ -1654,65 +1808,128 @@ impl BrowserEngine {
         match self.resolve_backend(args)? {
             Backend::CdpDirect => {
                 let tid = str_tab_id(args).or_else(|| self.get_last_cdp_tab());
-                if let Some(decision) = classify_upload(&cur_url, &files, &self.policy.hard_lock) {
-                    let fp = TargetFingerprint {
-                        origin: cur_url.clone(),
-                        tag: "input".into(),
-                        input_type: "file".into(),
-                        label: target.to_string(),
-                        ..Default::default()
-                    };
-                    let digest = compute_action_digest(
-                        decision.category,
-                        tid.as_deref().unwrap_or("default"),
-                        &fp,
-                        &files.join("|"),
-                    );
-                    if let Err(err) = request_native_os_approval(
-                        &decision,
-                        &cur_url,
-                        &digest,
-                        self.policy.hard_lock.timeout_secs,
-                    ) {
+                let upload_fp = self
+                    .cdp_inspect_target(tid.as_deref(), "click", Some(target), None, None)
+                    .ok();
+                let upload_fp_before = upload_fp.clone();
+                let grant_store = if upload_fp.is_some() {
+                    GrantStore::load_default().ok()
+                } else {
+                    None
+                };
+                let verifier_ref: Option<&dyn GrantVerifier> =
+                    grant_store.as_ref().map(|s| s as &dyn GrantVerifier);
+                let mut check_upload_after = false;
+                let mut upload_before_hf = false;
+                match classify_upload_with_grant_fp(
+                    &cur_url,
+                    &files,
+                    upload_fp.as_ref(),
+                    &self.policy.hard_lock,
+                    verifier_ref,
+                ) {
+                    ActionCheck::Allow => {}
+                    ActionCheck::Granted(auth) => {
+                        check_upload_after = true;
+                        let fp = upload_fp.unwrap_or_else(|| TargetFingerprint {
+                            origin: cur_url.clone(),
+                            tag: "input".into(),
+                            input_type: "file".into(),
+                            label: target.to_string(),
+                            ..Default::default()
+                        });
+                        let digest = compute_action_digest(
+                            RiskCategory::Upload,
+                            tid.as_deref().unwrap_or("default"),
+                            &fp,
+                            &files.join("|"),
+                        );
                         write_audit_entry(
-                            "denied",
+                            "grant_allowed",
+                            "cdp-direct",
+                            "SCOPED GRANT UPLOAD",
+                            &cur_url,
+                            &format!("upload remaining={}", auth.remaining),
+                            &digest,
+                        );
+                    }
+                    ActionCheck::Gate(decision) => {
+                        check_upload_after = true;
+                        upload_before_hf = crate::grant::is_hard_floor_url(&cur_url);
+                        let fp = upload_fp.unwrap_or_else(|| TargetFingerprint {
+                            origin: cur_url.clone(),
+                            tag: "input".into(),
+                            input_type: "file".into(),
+                            label: target.to_string(),
+                            ..Default::default()
+                        });
+                        let digest = compute_action_digest(
+                            decision.category,
+                            tid.as_deref().unwrap_or("default"),
+                            &fp,
+                            &files.join("|"),
+                        );
+                        if let Err(err) = request_native_os_approval(
+                            &decision,
+                            &cur_url,
+                            &digest,
+                            self.policy.hard_lock.timeout_secs,
+                        ) {
+                            write_audit_entry(
+                                "denied",
+                                "cdp-direct",
+                                decision.category.label(),
+                                &cur_url,
+                                &decision.summary,
+                                &digest,
+                            );
+                            return Err(err);
+                        }
+                        write_audit_entry(
+                            "approved",
                             "cdp-direct",
                             decision.category.label(),
                             &cur_url,
                             &decision.summary,
                             &digest,
                         );
-                        return Err(err);
                     }
-                    // Anti-TOCTOU full-origin & protected-URL re-check after upload approval (fail closed)
+                }
+                if check_upload_after {
                     let after_url = self.current_tab_url(args)?;
                     let before_origin = extract_origin(&cur_url);
                     let after_origin = extract_origin(&after_url);
-                    if is_protected_browser_url(&after_url)
+                    let hf_escalated =
+                        !upload_before_hf && crate::grant::is_hard_floor_url(&after_url);
+                    let fp_changed = match &upload_fp_before {
+                        Some(before_fp) => {
+                            let after_fp = self.cdp_inspect_target(
+                                tid.as_deref(),
+                                "click",
+                                Some(target),
+                                None,
+                                None,
+                            )?;
+                            !fingerprints_match(before_fp, &after_fp)
+                        }
+                        None => false,
+                    };
+                    if fp_changed
+                        || is_protected_browser_url(&after_url)
+                        || hf_escalated
+                        || self.policy.check_url(&after_url, true).is_err()
                         || before_origin.is_none()
                         || before_origin != after_origin
                     {
-                        write_audit_entry(
-                            "toctou_blocked",
-                            "cdp-direct",
-                            decision.category.label(),
-                            &after_url,
-                            &decision.summary,
-                            &digest,
-                        );
                         return Err(
-                            "LOCK_TOCTOU_MISMATCH: tab origin changed during upload approval"
-                                .to_string(),
+                            "LOCK_TOCTOU_MISMATCH: target or URL changed before upload".to_string()
                         );
                     }
-                    write_audit_entry(
-                        "approved",
-                        "cdp-direct",
-                        decision.category.label(),
-                        &cur_url,
-                        &decision.summary,
-                        &digest,
-                    );
+                }
+                // Re-validate upload paths immediately before CDP file attach (anti-TOCTOU symlink/hardlink).
+                let mut verified_files = Vec::with_capacity(files.len());
+                for p in &files {
+                    verified_files.push(self.policy.validate_upload_path(p)?);
                 }
                 let marker = self.next_nonce();
                 let tag_v = self.cdp.eval_js_isolated(
@@ -1732,7 +1949,8 @@ impl BrowserEngine {
                     .get("selector")
                     .and_then(|v| v.as_str())
                     .ok_or("missing tagged upload selector")?;
-                self.cdp.upload_files(tid.as_deref(), selector, &files)?;
+                self.cdp
+                    .upload_files(tid.as_deref(), selector, &verified_files)?;
                 let _ = self.cdp.eval_js(
                     tid.as_deref(),
                     &format!(
@@ -1759,15 +1977,7 @@ impl BrowserEngine {
                 if !ep.lazy_cdp {
                     let mut payloads = Vec::with_capacity(files.len());
                     for path in &files {
-                        let meta = fs::metadata(path)
-                            .map_err(|e| format!("stat upload file failed: {e}"))?;
-                        if meta.len() > MAX_GECKO_UPLOAD_BYTES {
-                            return Err(format!(
-                                "File exceeds 25 MB Gecko DataTransfer upload cap: {path}"
-                            ));
-                        }
-                        let bytes =
-                            fs::read(path).map_err(|e| format!("read upload file failed: {e}"))?;
+                        let bytes = read_upload_file_bounded(path, MAX_GECKO_UPLOAD_BYTES)?;
                         let name = Path::new(path)
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -1832,7 +2042,7 @@ impl BrowserEngine {
         let t0 = Instant::now();
         let cur_url = self.current_tab_url(args)?;
         self.policy.check_url(&cur_url, false)?;
-        if self.is_current_tab_redacted(args) || is_payment_or_security_url(&cur_url) {
+        if self.is_current_tab_redacted(args) || crate::grant::is_hard_floor_url(&cur_url) {
             return Err(
                 "LOCK_SECRET_PAGE_SHOT: screenshot blocked because this tab contains redacted secrets or a payment/security page (prevents visual OCR exfiltration). Navigate away or dismiss the secret first.".into(),
             );
@@ -2344,7 +2554,7 @@ impl BrowserEngine {
             click_args["trusted"] = json!(trusted);
             click_args["snap"] = json!(false);
             click_args["diff"] = json!(false);
-            let _ = self.tool_act(&click_args)?;
+            let _ = self.tool_act_inner(&click_args, false)?;
 
             let mut after_count = before_count;
             let deadline = Instant::now() + Duration::from_millis(700);
@@ -2476,7 +2686,10 @@ impl BrowserEngine {
                     if let Some(p) = pages.iter().find(|p| p.id == id) {
                         return Ok(p.url.clone());
                     }
-                    if explicit.is_none() && cached.is_some() {
+                    if explicit.is_some() {
+                        return Err(format!("tab '{id}' not found in CDP target list"));
+                    }
+                    if cached.is_some() {
                         // Manually closed CDP tab: clear stale cache automatically
                         self.set_last_cdp_tab(None);
                     }
@@ -2793,6 +3006,49 @@ fn neutralize_page_fence(text: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+fn read_upload_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::ffi::CString;
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+    let cp = CString::new(Path::new(path).as_os_str().as_bytes())
+        .map_err(|_| "upload path contains NUL byte".to_string())?;
+    // SAFETY: `cp` is NUL-terminated; O_NOFOLLOW|O_NONBLOCK prevents symlink/FIFO attacks.
+    let fd = unsafe {
+        libc::open(
+            cp.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(format!("open upload file failed (O_NOFOLLOW): {path}"));
+    }
+    // SAFETY: `fd` is uniquely owned by `file`.
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    // SAFETY: `file` is open and `st` is valid writable memory.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `file.as_raw_fd()` is open for the duration of `fstat`.
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0
+        || (st.st_mode & libc::S_IFMT) != libc::S_IFREG
+        || st.st_nlink != 1
+    {
+        return Err(format!(
+            "upload file must be a regular non-hardlinked file: {path}"
+        ));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read upload file failed: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "File exceeds 25 MB Gecko DataTransfer upload cap: {path}"
+        ));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]

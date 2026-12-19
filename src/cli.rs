@@ -1,4 +1,5 @@
 use crate::engine::BrowserEngine;
+use crate::grant::{now_unix_secs, parse_ttl_secs, GrantStore};
 use crate::img::{diff_image_files, DEFAULT_DIFF_THRESHOLD};
 use crate::jobs::{
     cli_exit_code, client_cancel_job, client_job_status, client_list_jobs, client_wait_job,
@@ -39,6 +40,8 @@ COMMANDS:
   text [--max 15000] [--offset 0]
   debug [console|network] [--all] [--pattern <str>]
   job wait <id> [--timeout-ms 300000] | status <id> | list | cancel <id>
+  grant create --origin <url>... --actions <a,b,...> --ttl <35m> --max-uses <N>
+  grant list | revoke <id> | verify <id> [--origin <url>] [--action <act>]
 
 GLOBAL FLAGS:
   --browser <name>    Target browser (auto, cdp, brave, chrome, arc, edge, firefox, zen, ...)
@@ -100,6 +103,9 @@ pub fn maybe_run_cli(args: &[String]) -> Option<i32> {
     }
     if cmd == "job" {
         return Some(run_job_cli(tail));
+    }
+    if cmd == "grant" {
+        return Some(run_grant_cli(tail));
     }
     if cmd == "visual-diff" {
         return Some(run_visual_diff_cli(tail));
@@ -649,5 +655,208 @@ fn run_visual_diff_cli(tail: &[String]) -> i32 {
             eprintln!("Tabwire Error: {e}");
             1
         }
+    }
+}
+
+fn run_grant_cli(tail: &[String]) -> i32 {
+    let store = match GrantStore::load_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Tabwire Grant Error: {e}");
+            return 1;
+        }
+    };
+    let now = now_unix_secs();
+    match tail.first().map(String::as_str) {
+        Some("create") => {
+            let mut origins: Vec<String> = Vec::new();
+            let mut actions: Vec<String> = Vec::new();
+            let mut ttl_raw: Option<String> = None;
+            let mut max_uses: Option<u32> = None;
+            let mut k = 1;
+            while k < tail.len() {
+                match tail[k].as_str() {
+                    "--origin" if k + 1 < tail.len() => {
+                        origins.push(tail[k + 1].clone());
+                        k += 2;
+                    }
+                    "--actions" | "--action" if k + 1 < tail.len() => {
+                        for part in tail[k + 1].split(',') {
+                            let t = part.trim();
+                            if !t.is_empty() {
+                                actions.push(t.to_string());
+                            }
+                        }
+                        k += 2;
+                    }
+                    "--ttl" if k + 1 < tail.len() => {
+                        ttl_raw = Some(tail[k + 1].clone());
+                        k += 2;
+                    }
+                    "--max-uses" if k + 1 < tail.len() => {
+                        match tail[k + 1].parse::<u32>() {
+                            Ok(n) => max_uses = Some(n),
+                            Err(_) => {
+                                eprintln!(
+                                    "Invalid --max-uses value '{}': expected positive integer",
+                                    tail[k + 1]
+                                );
+                                return 2;
+                            }
+                        }
+                        k += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown flag or missing value for grant create: '{other}'");
+                        eprintln!("Usage: tabwire grant create --origin <url>... --actions <a,b,...> --ttl <35m> --max-uses <N>");
+                        return 2;
+                    }
+                }
+            }
+            let Some(ttl_str) = ttl_raw else {
+                eprintln!("Missing required flag --ttl (e.g. --ttl 35m)");
+                return 2;
+            };
+            let ttl_secs = match parse_ttl_secs(&ttl_str) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("Tabwire Grant Error: {e}");
+                    return 2;
+                }
+            };
+            let Some(max_uses) = max_uses else {
+                eprintln!("Missing required flag --max-uses (e.g. --max-uses 4)");
+                return 2;
+            };
+            if origins.is_empty() || actions.is_empty() {
+                eprintln!("Usage: tabwire grant create --origin <url>... --actions <a,b,...> --ttl <35m> --max-uses <N>");
+                return 2;
+            }
+            match store.create_grant_hardware(origins, actions, ttl_secs, max_uses) {
+                Ok(record) => {
+                    println!(
+                        "Created grant {} | origins={} | actions={} | max_uses={} | expires_at={}",
+                        record.payload.id,
+                        record.payload.origins.join(","),
+                        record.payload.actions.join(","),
+                        record.payload.max_uses,
+                        record.payload.expires_at
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("Tabwire Grant Error: {e}");
+                    1
+                }
+            }
+        }
+        Some("list") => match store.list_grants(now) {
+            Ok(items) => {
+                if items.is_empty() {
+                    println!("[no capability grants configured]");
+                } else {
+                    for g in items {
+                        println!(
+                            "{} | status={} | uses={}/{} | ttl={}s | origins={} | actions={}",
+                            g.id,
+                            g.status,
+                            g.used,
+                            g.max_uses,
+                            g.remaining_ttl_secs,
+                            g.origins.join(","),
+                            g.actions.join(",")
+                        );
+                    }
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("Tabwire Grant Error: {e}");
+                1
+            }
+        },
+        Some("revoke") => {
+            let Some(id) = tail.get(1) else {
+                eprintln!("Usage: tabwire grant revoke <grant_id>");
+                return 2;
+            };
+            match store.revoke_grant(id, now) {
+                Ok(()) => {
+                    println!("Revoked grant {id}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("Tabwire Grant Error: {e}");
+                    1
+                }
+            }
+        }
+        Some("verify") => {
+            let Some(id) = tail.get(1) else {
+                eprintln!(
+                    "Usage: tabwire grant verify <grant_id> [--origin <url>] [--action <act>]"
+                );
+                return 2;
+            };
+            let mut origin_check: Option<&str> = None;
+            let mut action_check: Option<&str> = None;
+            let mut k = 2;
+            while k < tail.len() {
+                match tail[k].as_str() {
+                    "--origin" if k + 1 < tail.len() => {
+                        origin_check = Some(tail[k + 1].as_str());
+                        k += 2;
+                    }
+                    "--action" if k + 1 < tail.len() => {
+                        action_check = Some(tail[k + 1].as_str());
+                        k += 2;
+                    }
+                    other => {
+                        eprintln!("Unknown flag or missing value for grant verify: '{other}'");
+                        return 2;
+                    }
+                }
+            }
+            match store.verify_stored(id, origin_check, action_check, now) {
+                Ok(item) => {
+                    println!(
+                        "VALID {} | uses={}/{} | ttl={}s | origins={} | actions={}",
+                        item.id,
+                        item.used,
+                        item.max_uses,
+                        item.remaining_ttl_secs,
+                        item.origins.join(","),
+                        item.actions.join(",")
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("INVALID {id}: {e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("Usage: tabwire grant <create|list|revoke|verify> [options]");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mcp_tools_list_never_exposes_grant_tool() {
+        let tools = crate::protocol::tools_list();
+        let names: Vec<&str> = tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.contains("grant")),
+            "grant MUST remain CLI-only, never exposed via MCP: {names:?}"
+        );
     }
 }

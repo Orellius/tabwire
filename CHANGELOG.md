@@ -2,6 +2,18 @@
 
 All notable changes to Tabwire are documented in this file.
 
+## 0.7.0 (2026-12-20)
+
+### Added
+- **Hardware-Backed Scoped Capability Grants (`src/grant.rs`, `src/cli.rs`, `src/guard.rs`, `src/engine.rs`):**
+  - Added `GrantPayload` / `GrantRecord` schema v1 with canonical sorted-key UTF-8 JSON signing bytes, ECDSA P-256 DER verification (`p256`), strict exact `scheme://host[:port]` origin matching (no wildcards, no subdomain match, no `http://` downgrade), strict grantable subset (`publish`, `post`, `submit`, `reply`, `send`, `upload`, `release`, `launch`, `פרסם`, `שלח`), and unbypassable Hard Floor denylist covering `paymentHosts`, `sensitiveUrlTokens`, credential/OTP/card/`iframe` controls, destructive/billing/security words (English + Hebrew), `tabwire_blind_store`, `tabwire_eval`, and `webmcp`.
+  - Added CLI-only `tabwire grant create|list|revoke|verify` (never exposed as an MCP tool) with macOS Secure Enclave + Touch ID P-256 signing (`kSecAttrTokenIDSecureEnclave`, `kSecAccessControlPrivateKeyUsage | kSecAccessControlUserPresence`; fails closed on `-34018` without software-key fallback).
+  - Added `O_NOFOLLOW` + `fstat` (`0600`, EUID, `nlink == 1`) storage under `~/.config/tabwire/` with a dedicated `flock(LOCK_EX)` lockfile (`grants.ledger.lock`), atomic burn-before-dispatch `grants.ledger.json`, and append-only `grants.audit.jsonl`.
+  - Wired `GrantVerifier` into `guard.rs` (`classify_action_with_grant`, `classify_upload_with_grant`, `ActionCheck`) with post-burn anti-TOCTOU re-inspection in `engine.rs` (Direct CDP mode; extension Hub mode stays independently gated via `approve.html`) and read-only active count/TTL summary in `tabwire_status`.
+
+### Changed
+- Tightened `classify_upload_with_grant` so `allow_session_grant` is `false` on payment/security URLs, matching the MV3 extension policy.
+
 ## 0.6.2 (2026-12-14)
 
 ### Fixed
