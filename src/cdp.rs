@@ -226,7 +226,7 @@ impl CdpClient {
     ) -> Result<Value, String> {
         {
             let ws = self.sockets.get_mut(tid).ok_or("CDP socket missing")?;
-            ws.send(Message::Text(payload.to_string()))
+            ws.send(Message::Text(payload.to_string().into()))
                 .map_err(|e| format!("CDP send error: {e}"))?;
         }
 
